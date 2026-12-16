@@ -15,6 +15,7 @@ import json
 import random
 import time
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 TRANSIENT_CODES = {
@@ -80,9 +81,11 @@ class World:
         client_factory: Callable[[], Awaitable[tuple[Any, AsyncExitStack]]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         max_attempts: int = 5,
+        log_path: Path | None = None,
     ) -> None:
         self.mcp_url = mcp_url
         self._token = token
+        self._log_path = log_path  # every call and its answer, one JSON line each (no tokens)
         self._factory = client_factory or self._default_factory
         self._sleep = sleep
         self.max_attempts = max_attempts
@@ -138,8 +141,11 @@ class World:
         for attempt in range(self.max_attempts):
             try:
                 client = await self._ensure()
-                return parse_result(await client.call_tool(tool, payload))
+                data = parse_result(await client.call_tool(tool, payload))
+                self._record(tool, payload, ok=True, body=data)
+                return data
             except WorldError as exc:
+                self._record(tool, payload, ok=False, body={"code": exc.code, "message": exc.message})
                 if not exc.transient:
                     raise
                 failure: Exception = exc
@@ -154,6 +160,18 @@ class World:
                 raise WorldError("unreachable", type(failure).__name__, transient=True) from failure
             await self._sleep(pause)
         raise WorldError("unreachable", "no attempts made", transient=True)  # pragma: no cover
+
+    def _record(self, tool: str, args: dict[str, Any], *, ok: bool, body: Any) -> None:
+        """Append one line to the world-call log. Never raises: logging must not break a call."""
+        if self._log_path is None:
+            return
+        try:
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            line = {"ts": time.time(), "tool": tool, "args": args, "ok": ok, "body": json.dumps(body, default=str)[:2500]}
+            with self._log_path.open("a") as handle:
+                handle.write(json.dumps(line, default=str) + "\n")
+        except Exception:
+            pass
 
     async def tools(self) -> list[dict[str, Any]]:
         """Names, descriptions and input schemas of every tool this token may call."""

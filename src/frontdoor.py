@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -55,14 +56,15 @@ class FrontDoor:
         self,
         store: JsonStore,
         *,
-        world_factory: Callable[[str, str], Any] = World,
+        world_factory: Callable[[str, str], Any] | None = None,
         sha_source: Callable[[], str | None] = git_head,
         logs_dir: Path | None = LOGS,
     ) -> None:
         self.store = store
         self.logs_dir = logs_dir  # None: do not write files (tests)
         self.desk = RefundDesk(store)
-        self._world_factory = world_factory
+        call_log = logs_dir / "world_calls.jsonl" if logs_dir else None
+        self._world_factory = world_factory or (lambda url, token: World(url, token, log_path=call_log))
         self._sha = sha_source
         self._worlds: dict[str, Any] = {}
         self._inflight: dict[str, asyncio.Task] = {}
@@ -137,6 +139,9 @@ class FrontDoor:
             if kind == "change":
                 if is_holiday_change(request_text):
                     product["policy"] = 2
+                channel = re.search(r"post every refund in (#[\w-]+)", request_text, re.I)
+                if channel:  # INTERIM: one recognised phrasing; Friday needs mold-driven changes
+                    product["notify_channel"] = channel.group(1)
                 version = f"{product['policy']}.1.0"
             else:
                 version = f"{product.get('policy', 1)}.0.0"

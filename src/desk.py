@@ -14,7 +14,9 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from policy import POLICY_V1, POLICY_V2, Action, Claim, Decision, Line, Order, PolicyConfig, compose_reply, decide
+from policy import (
+    POLICY_V1, POLICY_V2, Action, Claim, Decision, Line, Order, PolicyConfig, compose_reply, decide, money,
+)
 from reader import read_ticket
 from state import JsonStore
 from world import World, WorldError, idem_key
@@ -203,8 +205,9 @@ class RefundDesk:
                     return "handled", "replacement sent"
             return await self._act(world, tools, product, ticket_id, order, decision)
         except (DeskError, KeyError, TypeError, ValueError) as exc:
-            await self._hand_over(world, tools, ticket_id, f"could not read the data ({type(exc).__name__}: {exc})")
-            return "handled", "handed to a person: unreadable data"
+            detail = f"{type(exc).__name__}: {exc}"[:120]
+            await self._hand_over(world, tools, ticket_id, f"could not read the data ({detail})")
+            return "handled", f"handed to a person: unreadable data ({detail})"
         except WorldError as exc:
             if exc.transient:
                 raise
@@ -253,6 +256,11 @@ class RefundDesk:
                 args["line_id"] = line_id
             actions.append({"tool": tool, "args": args, "key": idem_key(a.value, ticket_id, line_id)})
         done_text = compose_reply(dataclasses.replace(decision, needs_approval=False))
+        notify = None
+        if product.get("notify_channel"):  # set by a change order: also post each refund there
+            notify = {"channel": product["notify_channel"],
+                      "text": f"{a.value.title()} of {money(decision.amount_cents)} for ticket {ticket_id} "
+                              f"({', '.join(decision.rules)})."}
 
         if decision.needs_approval:
             approval = await world.call(
@@ -264,16 +272,20 @@ class RefundDesk:
             approval_id = str(pick(approval, "approval_id", "id"))
             # Approval ids can repeat across runs, so the key includes the run.
             self.store.set(f"approval:{product.get('run_id')}:{approval_id}",
-                           {"ticket_id": ticket_id, "actions": actions, "reply": done_text, "done": False})
+                           {"ticket_id": ticket_id, "actions": actions, "reply": done_text, "notify": notify,
+                            "done": False})
             await self._say(world, tools, ticket_id, compose_reply(decision), "waiting", "pending-approval")
             return "deferred", f"waiting for approval {approval_id}"
 
-        await self._execute(world, tools, ticket_id, actions, done_text)
+        await self._execute(world, tools, ticket_id, actions, done_text, notify)
         return "handled", f"{a.value} {decision.amount_cents} cents ({', '.join(decision.rules)})"
 
-    async def _execute(self, world: World, tools: dict, ticket_id: str, actions: list[dict], reply: str) -> None:
+    async def _execute(self, world: World, tools: dict, ticket_id: str, actions: list[dict], reply: str,
+                       notify: dict | None = None) -> None:
         for action in actions:
             await world.call(action["tool"], action["args"], key=action["key"])
+        if notify:
+            await world.call("teamchat_post", notify, key=idem_key("notify", ticket_id, notify["channel"]))
         await self._say(world, tools, ticket_id, reply, "solved", "done")
 
     # -- a decision on an approval ----------------------------------------
@@ -288,7 +300,8 @@ class RefundDesk:
         decision = str(pick(body, "decision", "status", "outcome", default="")).lower()
         tools = await self._tools(world)
         if decision in {"approved", "approve", "accepted", "granted"}:
-            await self._execute(world, tools, record["ticket_id"], record["actions"], record["reply"])
+            await self._execute(world, tools, record["ticket_id"], record["actions"], record["reply"],
+                                record.get("notify"))
             summary = "approved: money moved once"
         else:
             await self._hand_over(world, tools, record["ticket_id"], "approval was not granted")

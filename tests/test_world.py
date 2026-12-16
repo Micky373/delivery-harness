@@ -96,3 +96,12 @@ def test_parse_result_without_envelope_returns_the_object():
 def test_token_is_not_in_repr():
     w, _ = world_with([])
     assert "SECRET-TOKEN" not in repr(w)
+
+
+def test_calls_are_logged_without_the_token(tmp_path):
+    log = tmp_path / "calls.jsonl"
+    w, _ = world_with([ok({"id": 1})])
+    w._log_path = log
+    run(w.call("helpdesk_get_ticket", {"ticket_id": "t1"}))
+    text = log.read_text()
+    assert "helpdesk_get_ticket" in text and "SECRET-TOKEN" not in text

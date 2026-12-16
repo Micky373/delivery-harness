@@ -225,3 +225,30 @@ def test_same_request_id_in_a_different_run_is_processed_again():
     door.store.set("product:P1", {**door.store.get("product:P1"), "run_id": "R2"})
     run(deliver(door, "q1", {"ticket_id": "T1", "order_id": "O1"}))
     assert len(world.made("payments_refund")) == 2  # one per run; each run's world is separate
+
+
+def test_change_order_makes_each_refund_also_post_to_the_new_channel():
+    world = FakeWorld()
+    door = make(world)
+    seed_product(door)
+    door.store.set("product:P1", {**door.store.get("product:P1"), "notify_channel": "#approvals"})
+    run(deliver(door, "q8", {"ticket_id": "T8", "order_id": "O1"}))
+    posts = world.made("teamchat_post")
+    assert len(posts) == 1 and posts[0][1]["channel"] == "#approvals" and "$172.00" in posts[0][1]["text"]
+    assert len(world.made("payments_refund")) == 1
+
+
+def test_change_order_text_sets_the_notify_channel():
+    world = FakeWorld()
+    door = make(world)
+    info = {"mcp_url": "https://world.example/mcp", "factory_token": "f", "app_token": "a"}
+
+    async def flow():
+        await door.call("submit_order", {"order_id": "o1", "run_id": "R1", "kind": "new_product", "world": info})
+        await asyncio.gather(*door._tasks)
+        await door.call("submit_order", {"order_id": "c1", "run_id": "R1", "kind": "change", "product_id": "prod-o1",
+                                         "world": info, "request_text": "From now on, post every refund in #approvals too."})
+        await asyncio.gather(*door._tasks)
+
+    run(flow())
+    assert door.store.get("product:prod-o1")["notify_channel"] == "#approvals"
