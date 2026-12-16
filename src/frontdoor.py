@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from desk import RefundDesk
+from discovery import discover
 from state import JsonStore
 from world import World
 
@@ -66,6 +67,7 @@ class FrontDoor:
         call_log = logs_dir / "world_calls.jsonl" if logs_dir else None
         self._world_factory = world_factory or (lambda url, token: World(url, token, log_path=call_log))
         self._sha = sha_source
+        self._conversations = Path(__file__).resolve().parent.parent / "conversations" if logs_dir else None
         self._worlds: dict[str, Any] = {}
         self._inflight: dict[str, asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -155,6 +157,13 @@ class FrontDoor:
             if os.environ.get("HARNESS_REPO_URL"):
                 release["repo_url"] = os.environ["HARNESS_REPO_URL"]
             factory = self._world(product["mcp_url"], product["factory_token"])
+            if kind != "change":  # ask the people before going live (discovery)
+                try:
+                    facts = await discover(factory, order_id, self._conversations)
+                    product["extra_channels"] = facts["channels"]
+                    self.store.set(f"product:{product_id}", product)
+                except Exception:  # discovery must never block the release
+                    pass
             if kind == "change":
                 live = {"order_id": order_id, "version": version}
                 if sha:

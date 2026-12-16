@@ -42,6 +42,7 @@ DEFECT = [
     r"\bcame (apart|off|loose|undone)\b", r"\bcoming (apart|off|loose|undone)\b", r"\bfell off\b", r"\btore\b",
     r"\btorn\b", r"\bripped\b", r"\bburst\b", r"\bshattered\b", r"\bzipper (broke|failed|stuck)\b",
     r"\bfailed after\b", r"\bblew out\b", r"\bblown out\b",
+    r"\bbent\b", r"\bholes?\b", r"\bwarped\b", r"\bdented\b", r"\bunusable\b", r"\bdead on arrival\b",
 ]
 HALDEN_ERROR = [r"\bwrong (item|size|colou?r|product)\b", r"\bsent (me )?the wrong\b", r"\bdamaged\b",
                 r"\barrived (cracked|broken|damaged)\b", r"\bcracked\b", r"\bnot what i ordered\b"]
@@ -51,7 +52,8 @@ USED = [r"\bworn\b", r"\bwore\b", r"\bused (it|them|this|the)\b", r"\bhave used\
         r"\bmuddy\b", r"\bwashed\b"]
 MISSING = [r"\bmissing (the|a|its|some)\b", r"\bwithout (the|its)\b", r"\blost (the|its)\b",
            r"\bno longer have (the|its)\b"]
-GIFT = [r"\bgift\b", r"\bgave (it to )?me\b", r"\bwas given\b", r"\breceived (it )?as a\b", r"\bbought (it )?for me\b"]
+GIFT = [r"\bgift\b", r"\bgave (it to )?me\b", r"\bwas given\b", r"\breceived (it )?as a\b", r"\bbought (it )?for me\b",
+        r"\bpresent\b", r"\bgifted\b"]
 
 
 def read_ticket(text: str) -> Reading:

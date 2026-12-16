@@ -185,12 +185,15 @@ class RefundDesk:
         await self._say(world, tools, ticket_id, "A member of our team will review your request personally "
                         "and reply soon.\n\nHalden Trail Support", "person", "hand")
 
-    async def _channel_call(self, world: World, tool: str, args: dict[str, Any], key: str) -> dict[str, Any]:
+    async def _channel_call(self, world: World, tool: str, args: dict[str, Any], key: str,
+                            extra: list[str] | None = None) -> dict[str, Any]:
         """Team-chat channels may be spelled with or without '#'. Try the spelling we last saw work,
         then the given one, then the other; remember what works."""
         base = args["channel"].lstrip("#")
         remembered = self._channels.get((world.mcp_url, base))
         options = [remembered, args["channel"], base, "#" + base]
+        for other in extra or []:  # names the people gave us (discovery)
+            options += [other, other.lstrip("#"), "#" + other.lstrip("#")]
         for name in dict.fromkeys(n for n in options if n):
             try:
                 answer = await world.call(tool, {**args, "channel": name}, key=key)
@@ -331,6 +334,7 @@ class RefundDesk:
                 {"channel": APPROVAL_CHANNEL, "subject": ticket_id, "amount": decision.amount_cents,
                  "reason": f"{a.value} {', '.join(decision.rules)}"},
                 idem_key("approval", ticket_id),
+                extra=product.get("extra_channels"),
             )
             approval_id = str(pick(approval, "approval_id", "id"))
             # Approval ids can repeat across runs, so the key includes the run.
