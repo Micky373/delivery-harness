@@ -41,6 +41,7 @@ class FakeWorld:
         self.found, self.out_of_stock, self.ticket_order_id = list(found), out_of_stock, ticket_order_id
         self.bare_channels = bare_channels  # the world's channels are named without '#'
         self.calls = []
+        self._first_answer = {}  # like the real world: a repeated key replays the FIRST answer, even an error
 
     async def tools(self):
         return [{"name": n, "description": "", "input_schema": SCHEMAS.get(n, {})} for n in TOOLS]
@@ -61,9 +62,12 @@ class FakeWorld:
             return {"orders": self.found}
         if tool == "payments_replacement" and self.out_of_stock:
             raise WorldError("out_of_stock", "no stock")
+        if tool in ("teamchat_request_approval", "teamchat_post") and key in self._first_answer:
+            raise self._first_answer[key]
         if tool in ("teamchat_request_approval", "teamchat_post") and self.bare_channels \
                 and args["channel"].startswith("#"):
-            raise WorldError("channel_unknown", "unknown channel")
+            self._first_answer[key] = WorldError("channel_unknown", "unknown channel")
+            raise self._first_answer[key]
         if tool == "teamchat_request_approval":
             return {"approval_id": "A1"}
         return {}

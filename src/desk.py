@@ -196,7 +196,8 @@ class RefundDesk:
             options += [other, other.lstrip("#"), "#" + other.lstrip("#")]
         for name in dict.fromkeys(n for n in options if n):
             try:
-                answer = await world.call(tool, {**args, "channel": name}, key=key)
+                # A new key per spelling: the world replays the FIRST answer for a repeated key, even an error.
+                answer = await world.call(tool, {**args, "channel": name}, key=idem_key(key, "channel", name))
             except WorldError as exc:
                 if exc.code != "channel_unknown":
                     raise
