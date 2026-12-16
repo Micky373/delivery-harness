@@ -26,6 +26,10 @@ class JsonStore:
     def has(self, key: str) -> bool:
         return key in self._data
 
+    def find(self, prefix: str) -> list[Any]:
+        """Every stored value whose key starts with ``prefix``."""
+        return [v for k, v in self._data.items() if k.startswith(prefix)]
+
     def set(self, key: str, value: Any) -> None:
         self._data[key] = value
         self._flush()
