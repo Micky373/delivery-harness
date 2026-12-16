@@ -38,7 +38,10 @@ LEGAL = [r"\blawyer", r"\battorney", r"\bsue\b", r"\bsuing\b", r"\blawsuit", r"\
 DEFECT = [
     r"\bdefect", r"\bbroken\b", r"\bbroke\b", r"\bcracked\b", r"\bleak", r"\bdoes(n't| not) work",
     r"\bstopped working\b", r"\bmalfunction", r"\bfaulty\b", r"\bfell apart\b", r"\bwon't (turn|light)",
-    r"\bnot working\b", r"\bsnapped\b",
+    r"\bnot working\b", r"\bsnapped\b", r"\bsplit\b", r"\bsplitting\b", r"\bpeel(ed|ing|s)?\b", r"\bdelaminat",
+    r"\bcame (apart|off|loose|undone)\b", r"\bcoming (apart|off|loose|undone)\b", r"\bfell off\b", r"\btore\b",
+    r"\btorn\b", r"\bripped\b", r"\bburst\b", r"\bshattered\b", r"\bzipper (broke|failed|stuck)\b",
+    r"\bfailed after\b", r"\bblew out\b", r"\bblown out\b",
 ]
 HALDEN_ERROR = [r"\bwrong (item|size|colou?r|product)\b", r"\bsent (me )?the wrong\b", r"\bdamaged\b",
                 r"\barrived (cracked|broken|damaged)\b", r"\bcracked\b", r"\bnot what i ordered\b"]

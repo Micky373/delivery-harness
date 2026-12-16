@@ -61,21 +61,25 @@ def parse_result(result: Any) -> dict[str, Any]:
                 except json.JSONDecodeError:
                     content = None
                 break
+    # Layer 1: {"ok": true, "data": {...}} or {"ok": false, "error": {...}}.
+    if isinstance(content, dict) and "ok" in content:
+        if not content["ok"]:
+            err = content.get("error") or {}
+            code, message = str(err.get("code", "unknown")), str(err.get("message", ""))
+            raise WorldError(code, message, transient=_is_transient(code, message))
+        content = dict(content.get("data") or {})
+    # Layer 2 (inside data, or on its own): {"status", "replayed", "response": {the real data}, "tool"}.
     if isinstance(content, dict) and "status" in content and "response" in content:
-        # The world wraps every answer: {"status", "replayed", "response": {the real data}, "tool"}.
         if content["status"] == "ok":
             return dict(content["response"] or {})
         err = content.get("error")
         err = err if isinstance(err, dict) else {}
-        code = str(content.get("code") or err.get("code") or content["status"])
-        message = str(err.get("message") or content.get("message") or content["response"] or "")
+        response = content.get("response")
+        inner = response.get("error") if isinstance(response, dict) else None  # e.g. {"error": "out_of_stock"}
+        code = str(content.get("code") or err.get("code") or (inner if isinstance(inner, str) else None)
+                   or content["status"])
+        message = str(err.get("message") or content.get("message") or response or "")
         raise WorldError(code, message[:300], transient=_is_transient(code, f"{message} {content}"))
-    if isinstance(content, dict) and "ok" in content:
-        if content["ok"]:
-            return dict(content.get("data") or {})
-        err = content.get("error") or {}
-        code, message = str(err.get("code", "unknown")), str(err.get("message", ""))
-        raise WorldError(code, message, transient=_is_transient(code, message))
     if getattr(result, "is_error", False):
         raise WorldError("tool_error", text[:200], transient=_is_transient("tool_error", text))
     return dict(content or {})

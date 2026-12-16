@@ -35,10 +35,11 @@ class FakeWorld:
     """Answers world tools from a script, with unwrapped data like World.call returns; records every call."""
 
     def __init__(self, order=None, text="Too big, tags on, I want my money back.", returns=0, found=(),
-                 out_of_stock=False, ticket_order_id="O1"):
+                 out_of_stock=False, ticket_order_id="O1", bare_channels=False):
         self.mcp_url = "https://world.example/mcp"
         self.order, self.text, self.returns = order or order_raw(), text, returns
         self.found, self.out_of_stock, self.ticket_order_id = list(found), out_of_stock, ticket_order_id
+        self.bare_channels = bare_channels  # the world's channels are named without '#'
         self.calls = []
 
     async def tools(self):
@@ -60,6 +61,9 @@ class FakeWorld:
             return {"orders": self.found}
         if tool == "payments_replacement" and self.out_of_stock:
             raise WorldError("out_of_stock", "no stock")
+        if tool in ("teamchat_request_approval", "teamchat_post") and self.bare_channels \
+                and args["channel"].startswith("#"):
+            raise WorldError("channel_unknown", "unknown channel")
         if tool == "teamchat_request_approval":
             return {"approval_id": "A1"}
         return {}
@@ -366,3 +370,32 @@ def test_change_order_text_sets_the_notify_channel():
 
     run(flow())
     assert door.store.get("product:prod-o1")["notify_channel"] == "#approvals"
+
+
+def test_approval_still_works_when_the_worlds_channel_has_no_hash():
+    world = FakeWorld(order=order_raw(price=42000, delivered="2026-11-28"), bare_channels=True)
+    door, out = one_ticket(world)
+    assert out["status"] == "deferred"
+    requests = [c for c in world.made("teamchat_request_approval")]
+    assert requests[-1][1]["channel"] == "refund-approvals"  # the second spelling worked
+
+
+def test_the_working_channel_spelling_is_remembered():
+    world = FakeWorld(order=order_raw(price=42000, delivered="2026-11-28"), bare_channels=True)
+    door = make(world)
+    seed_product(door)
+
+    async def two():
+        await deliver(door, "q1", {"ticket_id": "T1", "order_id": "O1"})
+        before = len(world.made("teamchat_request_approval"))
+        await deliver(door, "q2", {"ticket_id": "T2", "order_id": "O1"})
+        return len(world.made("teamchat_request_approval")) - before
+
+    assert run(two()) == 1  # the second ticket needed only one call, not a failed try first
+
+
+def test_a_split_sole_months_after_delivery_is_a_defect_not_a_late_return():
+    world = FakeWorld(order=order_raw(price=14000, delivered="2026-07-20", name="Approach shoes"),
+                      text="The sole of my approach shoes (HO-115) split along the side after normal hiking.")
+    door, out = one_ticket(world)
+    assert len(world.made("payments_replacement")) == 1 and world.made("payments_refund") == []

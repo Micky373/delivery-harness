@@ -155,6 +155,7 @@ class RefundDesk:
     def __init__(self, store: JsonStore) -> None:
         self.store = store
         self._schemas: dict[str, dict[str, Any]] = {}
+        self._channels: dict[tuple[str, str], str] = {}  # (world, channel) -> the spelling that works
 
     # -- helpers -----------------------------------------------------------
 
@@ -183,6 +184,23 @@ class RefundDesk:
                              key=idem_key("note", ticket_id, "hand"))
         await self._say(world, tools, ticket_id, "A member of our team will review your request personally "
                         "and reply soon.\n\nHalden Trail Support", "person", "hand")
+
+    async def _channel_call(self, world: World, tool: str, args: dict[str, Any], key: str) -> dict[str, Any]:
+        """Team-chat channels may be spelled with or without '#'. Try the spelling we last saw work,
+        then the given one, then the other; remember what works."""
+        base = args["channel"].lstrip("#")
+        remembered = self._channels.get((world.mcp_url, base))
+        options = [remembered, args["channel"], base, "#" + base]
+        for name in dict.fromkeys(n for n in options if n):
+            try:
+                answer = await world.call(tool, {**args, "channel": name}, key=key)
+            except WorldError as exc:
+                if exc.code != "channel_unknown":
+                    raise
+                continue
+            self._channels[(world.mcp_url, base)] = name
+            return answer
+        raise WorldError("channel_unknown", args["channel"])
 
     async def _find_order(self, world: World, tools: dict, customer_id: str) -> str | None:
         """R9: no order number on the ticket. If the customer has exactly one order, use it."""
@@ -307,11 +325,12 @@ class RefundDesk:
                               f"({', '.join(decision.rules)})."}
 
         if decision.needs_approval:
-            approval = await world.call(
+            approval = await self._channel_call(
+                world,
                 "teamchat_request_approval",
                 {"channel": APPROVAL_CHANNEL, "subject": ticket_id, "amount": decision.amount_cents,
                  "reason": f"{a.value} {', '.join(decision.rules)}"},
-                key=idem_key("approval", ticket_id),
+                idem_key("approval", ticket_id),
             )
             approval_id = str(pick(approval, "approval_id", "id"))
             # Approval ids can repeat across runs, so the key includes the run.
@@ -329,7 +348,7 @@ class RefundDesk:
         for action in actions:
             await world.call(action["tool"], action["args"], key=action["key"])
         if notify:
-            await world.call("teamchat_post", notify, key=idem_key("notify", ticket_id, notify["channel"]))
+            await self._channel_call(world, "teamchat_post", notify, idem_key("notify", ticket_id, notify["channel"]))
         await self._say(world, tools, ticket_id, reply, "solved", "done")
 
     # -- a decision on an approval ----------------------------------------

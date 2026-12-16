@@ -121,3 +121,24 @@ def test_wrapped_error_is_raised_and_a_503_is_treated_as_temporary():
     with pytest.raises(WorldError) as caught:
         parse_result(outage)
     assert caught.value.transient
+
+
+def test_double_wrapped_world_answer_is_fully_unwrapped():
+    # The real shape: {"ok": true, "data": {"status": "ok", "replayed": false, "response": {...}}}
+    real = result(sc={"ok": True, "data": {"status": "ok", "replayed": False, "tool": "payments_get_order",
+                                           "response": {"order": {"id": "HO-1", "delivered_on": "2026-12-08"}}}})
+    assert parse_result(real) == {"order": {"id": "HO-1", "delivered_on": "2026-12-08"}}
+
+
+def test_double_wrapped_refusal_raises_with_the_worlds_code():
+    refused = result(sc={"ok": True, "data": {"status": "error", "code": "exceeds_remaining", "response": {}}})
+    with pytest.raises(WorldError) as caught:
+        parse_result(refused)
+    assert caught.value.code == "exceeds_remaining" and not caught.value.transient
+
+
+def test_the_worlds_inner_error_becomes_the_error_code():
+    refused = result(sc={"ok": True, "data": {"status": "error", "response": {"error": "out_of_stock"}}})
+    with pytest.raises(WorldError) as caught:
+        parse_result(refused)
+    assert caught.value.code == "out_of_stock" and not caught.value.transient
