@@ -359,6 +359,8 @@ class RefundDesk:
     # -- a decision on an approval ----------------------------------------
 
     async def handle_approval(self, world: World, body: dict, run_id: str | None) -> tuple[str, str]:
+        if isinstance(body.get("data"), dict):  # real shape: {"type": ..., "data": {approval_id, decision, by, ...}}
+            body = body["data"]
         approval_id = str(pick(body, "approval_id", "id", default=""))
         record = self.store.get(f"approval:{run_id}:{approval_id}")
         if record is None:

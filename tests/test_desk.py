@@ -403,3 +403,22 @@ def test_a_split_sole_months_after_delivery_is_a_defect_not_a_late_return():
                       text="The sole of my approach shoes (HO-115) split along the side after normal hiking.")
     door, out = one_ticket(world)
     assert len(world.made("payments_replacement")) == 1 and world.made("payments_refund") == []
+
+
+def test_real_approval_decided_shape_pays_once():
+    """The world nests the decision: body = {"type", "data": {"approval_id", "decision", "by"}}."""
+    world = FakeWorld(order=order_raw(price=42000, delivered="2026-11-28"))
+    door = make(world)
+    seed_product(door)
+    item = {"type": "approval.decided", "run_id": "R1", "webhook_id": "w1",
+            "body": {"type": "approval.decided", "timestamp": "2026-12-16T11:29:42Z",
+                     "data": {"approval_id": "A1", "decision": "approved", "by": "tomas", "amount": 41200}}}
+
+    async def flow():
+        await deliver(door, "q2", {"ticket_id": "T2", "order_id": "O1"})
+        await door.webhook(item)
+        await door.webhook({**item, "webhook_id": "w2"})  # the world's duplicate_decisions fault
+
+    run(flow())
+    refunds = world.made("payments_refund")
+    assert len(refunds) == 1 and refunds[0][1]["amount"] == 41200

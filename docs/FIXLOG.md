@@ -35,6 +35,11 @@ RESULTS.md and CLAIMS.md (disclose open gaps honestly). Newest entries at the bo
 - What the people said (attempt 3): Sam: channel is `refund-approvals` without `#`; help desk sometimes returns 503, retry with the same key. Rosa: 70% of routine tickets closed without a person, zero policy-breaking refunds; send injury, legal, dispute, >3 returns to her team and decide no refund. Ivy: replies plain and short, name the policy clause, sign "Halden Trail Support". Tomas: limit applies to refund and credit alike; unsure if per ticket or per item; duplicate refunds have been clawed back.
 - The world replays the FIRST answer for a repeated idempotency key, even an error. Retrying a different channel spelling under the same key replays `channel_unknown`.
 
+## Probes made by hand (disclose)
+
+- Attempt 3, 14:29 EAT: posted one test note to `refund-approvals` and requested one approval (`PROBE-1`, 100 cents) with fresh keys, using the app token. Both succeeded, which showed the channel exists and that fresh keys work. These are test-only side effects in a practice run.
+- `ask_person` was called by hand once in attempt 2 (Tomas) with the factory token.
+
 ## Failures and fixes
 
 | Symptom | Root cause | Fix | Test |
