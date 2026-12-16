@@ -57,8 +57,10 @@ class FrontDoor:
         *,
         world_factory: Callable[[str, str], Any] = World,
         sha_source: Callable[[], str | None] = git_head,
+        logs_dir: Path | None = LOGS,
     ) -> None:
         self.store = store
+        self.logs_dir = logs_dir  # None: do not write files (tests)
         self.desk = RefundDesk(store)
         self._world_factory = world_factory
         self._sha = sha_source
@@ -93,8 +95,11 @@ class FrontDoor:
     async def tool_submit_order(self, args: dict[str, Any]) -> dict[str, Any]:
         order_id = str(args["order_id"])
         key = f"order:{order_id}"
-        if self.store.has(key):  # same order_id twice is one order
-            return self.store.get(key)["answer"]
+        existing = self.store.get(key)
+        # The same order_id twice IN ONE RUN is one order. Scenarios reuse order ids across runs,
+        # so an order from an earlier run must not be mistaken for this one.
+        if existing is not None and existing.get("run_id") == args.get("run_id"):
+            return existing["answer"]
         product_id = args.get("product_id") or f"prod-{order_id}"
         kind = args.get("kind") or "new_product"
         answer = {"accepted": True, "product_id": product_id, "message": f"Order received ({kind})."}
@@ -105,7 +110,9 @@ class FrontDoor:
         )
         world = args.get("world")
         if isinstance(world, dict) and world.get("mcp_url") and world.get("factory_token"):
-            product = dict(self.store.get(f"product:{product_id}") or {"policy": 1, "version": None})
+            # A new product starts fresh on policy v1; only a change order keeps the live product.
+            previous = self.store.get(f"product:{product_id}")
+            product = dict(previous) if (kind == "change" and previous) else {"policy": 1, "version": None}
             product.update(run_id=args.get("run_id"), mcp_url=world["mcp_url"],
                            app_token=world.get("app_token"), factory_token=world["factory_token"])
             self.store.set(f"product:{product_id}", product)  # state/ is git-ignored; tokens stay local
@@ -155,13 +162,15 @@ class FrontDoor:
             self._set_order(order_id, state="failed", stage="release", note=f"{type(exc).__name__}: {exc}"[:300])
 
     async def _save_world_tools(self, order_id: str, mcp_url: str, token: str) -> None:
+        if self.logs_dir is None:
+            return
         try:
             listing = await self._world(mcp_url, token).tools()
-            LOGS.mkdir(parents=True, exist_ok=True)
-            (LOGS / f"world_tools.{order_id}.json").write_text(json.dumps(listing, indent=2))
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / f"world_tools.{order_id}.json").write_text(json.dumps(listing, indent=2))
         except Exception as exc:  # read-only extra; never affects the order
-            LOGS.mkdir(parents=True, exist_ok=True)
-            (LOGS / f"world_tools.{order_id}.error").write_text(type(exc).__name__)
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / f"world_tools.{order_id}.error").write_text(type(exc).__name__)
 
     async def tool_order_status(self, args: dict[str, Any]) -> dict[str, Any]:
         # No nulls: Sim Hours' output schema rejects them. `release` is left out until one exists.
@@ -175,19 +184,21 @@ class FrontDoor:
 
     async def tool_deliver(self, args: dict[str, Any]) -> dict[str, Any]:
         request_id = str(args["request_id"])
-        key = f"deliver:{request_id}"
+        product = self.store.get(f"product:{args.get('product_id')}")
+        # Request ids can repeat across runs, so the "seen" key includes the run.
+        key = f"deliver:{(product or {}).get('run_id')}:{request_id}"
         if self.store.has(key):  # the same request_id twice returns the first result
             return self.store.get(key)
-        if request_id not in self._inflight:  # a retry while the first is running waits for it
-            self._inflight[request_id] = asyncio.create_task(self._deliver_once(request_id, args))
+        if key not in self._inflight:  # a retry while the first is running waits for it
+            self._inflight[key] = asyncio.create_task(self._deliver_once(key, request_id, args))
         try:
-            return await asyncio.shield(self._inflight[request_id])
+            return await asyncio.shield(self._inflight[key])
         finally:
-            task = self._inflight.get(request_id)
+            task = self._inflight.get(key)
             if task is not None and task.done():
-                self._inflight.pop(request_id, None)
+                self._inflight.pop(key, None)
 
-    async def _deliver_once(self, request_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def _deliver_once(self, key: str, request_id: str, args: dict[str, Any]) -> dict[str, Any]:
         product_id = str(args.get("product_id"))
         product = self.store.get(f"product:{product_id}")
         version = (product or {}).get("version") or "unreleased"
@@ -200,27 +211,25 @@ class FrontDoor:
             if kind == "ticket.created":
                 status, summary = await self.desk.handle_ticket(world, product, payload, str(args.get("virtual_now")))
             elif kind == "approval.decided":
-                status, summary = await self.desk.handle_approval(world, payload)
+                status, summary = await self.desk.handle_approval(world, payload, product.get("run_id"))
             else:
                 status, summary = "rejected", f"no handler for {kind}"  # TODO: schedule.<name> jobs
         answer = {"request_id": request_id, "status": status, "served_by_version": version, "summary": summary[:300]}
-        self.store.set(f"deliver:{request_id}", answer)  # only successful answers are remembered
+        self.store.set(key, answer)  # only successful answers are remembered
         return answer
 
     # -- webhooks (approval.decided, refund.settled) ------------------------
 
     async def webhook(self, item: dict[str, Any]) -> None:
         """Handle a webhook item. Duplicates (same webhook_id) change nothing."""
-        key = f"webhook:{item.get('webhook_id')}"
+        run_id = item.get("run_id")
+        key = f"webhook:{run_id}:{item.get('webhook_id')}"
         if self.store.has(key):
             return
         body = dict(item.get("body") or {})
         if item.get("type") == "approval.decided":
-            approval_id = str(body.get("approval_id") or body.get("id") or "")
-            record = self.store.get(f"approval:{approval_id}")
-            if record is not None:
-                world_url = record["world_url"]
-                product = next((v for v in self.store.find("product:") if v.get("mcp_url") == world_url), None)
-                if product:
-                    await self.desk.handle_approval(self._world(world_url, product["app_token"]), body)
+            product = next((v for v in self.store.find("product:") if v.get("run_id") == run_id), None)
+            if product:
+                world = self._world(product["mcp_url"], product["app_token"])
+                await self.desk.handle_approval(world, body, run_id)
         self.store.set(key, {"type": item.get("type"), "received_at": time.time()})

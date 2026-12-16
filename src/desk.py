@@ -262,8 +262,9 @@ class RefundDesk:
                 key=idem_key("approval", ticket_id),
             )
             approval_id = str(pick(approval, "approval_id", "id"))
-            self.store.set(f"approval:{approval_id}", {"ticket_id": ticket_id, "actions": actions, "reply": done_text,
-                                                       "world_url": world.mcp_url, "done": False})
+            # Approval ids can repeat across runs, so the key includes the run.
+            self.store.set(f"approval:{product.get('run_id')}:{approval_id}",
+                           {"ticket_id": ticket_id, "actions": actions, "reply": done_text, "done": False})
             await self._say(world, tools, ticket_id, compose_reply(decision), "waiting", "pending-approval")
             return "deferred", f"waiting for approval {approval_id}"
 
@@ -277,9 +278,9 @@ class RefundDesk:
 
     # -- a decision on an approval ----------------------------------------
 
-    async def handle_approval(self, world: World, body: dict) -> tuple[str, str]:
+    async def handle_approval(self, world: World, body: dict, run_id: str | None) -> tuple[str, str]:
         approval_id = str(pick(body, "approval_id", "id", default=""))
-        record = self.store.get(f"approval:{approval_id}")
+        record = self.store.get(f"approval:{run_id}:{approval_id}")
         if record is None:
             return "rejected", "unknown approval"
         if record.get("done"):
@@ -293,5 +294,5 @@ class RefundDesk:
             await self._hand_over(world, tools, record["ticket_id"], "approval was not granted")
             summary = "not approved: handed to a person"
         record["done"] = True
-        self.store.set(f"approval:{approval_id}", record)
+        self.store.set(f"approval:{run_id}:{approval_id}", record)
         return "handled", summary

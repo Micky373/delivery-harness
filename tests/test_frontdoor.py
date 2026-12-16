@@ -14,7 +14,7 @@ def run(coro):
 
 
 def door() -> FrontDoor:
-    return FrontDoor(JsonStore(None))
+    return FrontDoor(JsonStore(None), logs_dir=None)
 
 
 def test_describe_matches_the_contract_shape():
@@ -55,10 +55,11 @@ def test_unknown_tool_is_refused():
 
 def test_duplicate_webhook_is_recorded_once():
     d = door()
-    run(d.webhook({"webhook_id": "w1", "type": "approval.decided"}))
-    first = d.store.get("webhook:w1")
-    run(d.webhook({"webhook_id": "w1", "type": "approval.decided"}))
-    assert d.store.get("webhook:w1") == first
+    item = {"run_id": "r1", "webhook_id": "w1", "type": "approval.decided"}
+    run(d.webhook(item))
+    first = d.store.get("webhook:r1:w1")
+    run(d.webhook(item))
+    assert first is not None and d.store.get("webhook:r1:w1") == first
 
 
 def test_redact_hides_tokens_and_relay_keys():

@@ -53,7 +53,8 @@ class FakeWorld:
 
 
 def make(world):
-    return FrontDoor(JsonStore(None), world_factory=lambda url, token: world, sha_source=lambda: "a" * 40)
+    return FrontDoor(JsonStore(None), world_factory=lambda url, token: world, sha_source=lambda: "a" * 40,
+                     logs_dir=None)
 
 
 def run(coro):
@@ -106,7 +107,7 @@ def test_e2_waits_for_approval_then_pays_once_even_if_event_repeats():
         assert world.made("payments_refund") == []  # nothing paid before the approval
         req = world.made("teamchat_request_approval")[0][1]
         assert req["amount"] == 41200 and req["channel"] == "#refund-approvals"
-        item = {"type": "approval.decided", "webhook_id": "w1", "body": {"approval_id": "A1", "decision": "approved"}}
+        item = {"type": "approval.decided", "run_id": "R1", "webhook_id": "w1", "body": {"approval_id": "A1", "decision": "approved"}}
         await door.webhook(item)
         await door.webhook(item)  # duplicate event
         await deliver(door, "q3", {"approval_id": "A1", "decision": "approved"}, kind="approval.decided")
@@ -125,7 +126,7 @@ def test_rejected_approval_pays_nothing_and_hands_to_a_person():
 
     async def flow():
         await deliver(door, "q2", {"ticket_id": "T2", "order_id": "O1"})
-        await door.webhook({"type": "approval.decided", "webhook_id": "w9",
+        await door.webhook({"type": "approval.decided", "run_id": "R1", "webhook_id": "w9",
                             "body": {"approval_id": "A1", "decision": "rejected"}})
 
     run(flow())
@@ -187,3 +188,40 @@ def test_new_order_is_released_without_webhook_url_then_change_order_switches_po
     assert "webhook_url" not in release and release["commit_sha"] == "a" * 40
     assert world.made("report_change_live")[0][1]["version"] == "2.1.0"
     assert door.store.get("product:prod-ord1")["policy"] == 2
+
+
+def test_order_ids_and_request_ids_that_repeat_in_a_new_run_are_not_mistaken_for_old_ones():
+    world = FakeWorld()
+    door = make(world)
+    info = {"mcp_url": "https://world.example/mcp", "factory_token": "f", "app_token": "a"}
+
+    async def flow():
+        # Run 1: a change order switches the product to policy v2.
+        await door.call("submit_order", {"order_id": "o1", "run_id": "R1", "kind": "new_product", "world": info})
+        await asyncio.gather(*door._tasks)
+        await door.call("submit_order", {"order_id": "o1c", "run_id": "R1", "kind": "change", "product_id": "prod-o1",
+                                         "world": info, "request_text": "holiday returns policy, 45 days, $150"})
+        await asyncio.gather(*door._tasks)
+        assert door.store.get("product:prod-o1")["policy"] == 2
+        # Run 2 reuses the same order id and the same request id.
+        await door.call("submit_order", {"order_id": "o1", "run_id": "R2", "kind": "new_product", "world": info})
+        await asyncio.gather(*door._tasks)
+        product = door.store.get("product:prod-o1")
+        first = await door.call("deliver", {"product_id": "prod-o1", "request_id": "q1", "kind": "ticket.created",
+                                            "virtual_now": NOW, "payload": {"ticket_id": "T1", "order_id": "O1"}})
+        return product, first
+
+    product, first = run(flow())
+    assert product["policy"] == 1 and product["run_id"] == "R2"  # fresh product, not v2 from run 1
+    assert len(world.made("mark_build_complete")) == 2  # run 2 was really built
+    assert first["served_by_version"] == "1.0.0"
+
+
+def test_same_request_id_in_a_different_run_is_processed_again():
+    world = FakeWorld()
+    door = make(world)
+    seed_product(door)
+    run(deliver(door, "q1", {"ticket_id": "T1", "order_id": "O1"}))
+    door.store.set("product:P1", {**door.store.get("product:P1"), "run_id": "R2"})
+    run(deliver(door, "q1", {"ticket_id": "T1", "order_id": "O1"}))
+    assert len(world.made("payments_refund")) == 2  # one per run; each run's world is separate
