@@ -61,6 +61,15 @@ def parse_result(result: Any) -> dict[str, Any]:
                 except json.JSONDecodeError:
                     content = None
                 break
+    if isinstance(content, dict) and "status" in content and "response" in content:
+        # The world wraps every answer: {"status", "replayed", "response": {the real data}, "tool"}.
+        if content["status"] == "ok":
+            return dict(content["response"] or {})
+        err = content.get("error")
+        err = err if isinstance(err, dict) else {}
+        code = str(content.get("code") or err.get("code") or content["status"])
+        message = str(err.get("message") or content.get("message") or content["response"] or "")
+        raise WorldError(code, message[:300], transient=_is_transient(code, f"{message} {content}"))
     if isinstance(content, dict) and "ok" in content:
         if content["ok"]:
             return dict(content.get("data") or {})

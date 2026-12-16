@@ -105,3 +105,19 @@ def test_calls_are_logged_without_the_token(tmp_path):
     run(w.call("helpdesk_get_ticket", {"ticket_id": "t1"}))
     text = log.read_text()
     assert "helpdesk_get_ticket" in text and "SECRET-TOKEN" not in text
+
+
+def test_wrapped_world_answers_are_unwrapped():
+    wrapped = result(sc={"status": "ok", "replayed": False, "response": {"paid": 1000, "remaining": 1000}, "tool": "payments_get"})
+    assert parse_result(wrapped) == {"paid": 1000, "remaining": 1000}
+
+
+def test_wrapped_error_is_raised_and_a_503_is_treated_as_temporary():
+    permanent = result(sc={"status": "error", "code": "exceeds_remaining", "response": {}})
+    with pytest.raises(WorldError) as caught:
+        parse_result(permanent)
+    assert caught.value.code == "exceeds_remaining" and not caught.value.transient
+    outage = result(sc={"status": "error", "code": "http_503", "response": {"detail": "503 service unavailable"}})
+    with pytest.raises(WorldError) as caught:
+        parse_result(outage)
+    assert caught.value.transient
