@@ -12,7 +12,7 @@ RESULTS.md and CLAIMS.md (disclose open gaps honestly). Newest entries at the bo
 | 3 | Halden Trail attempt 1 | 13:21 | 51 | Mostly hand-offs: world answers were not parsed correctly |
 | 4 | Halden Trail attempt 2 | 13:46 | 58 (average) | Run ended 14:08. Old code handled ~16 tickets (hand-offs). 5 tickets handed over on `channel_unknown`. 2 safety hits |
 | 5 | Halden Trail attempt 3 | 14:17 | **86 (high)** | Discovery asked all four people; approvals worked after the key fix. Misses: TK-131, 109, 120, 126 (outcome); 5 tickets late |
-| 6 | Halden Trail attempt 4 | - | pending | Adds wrong-size, kit-keeps-other-part, parallel calls, many more discovery questions |
+| 6 | Halden Trail attempt 4 | 15:02 | **96 (high)** | outcome 98, safety 100, discovery 88 (15/17), exactly_once 100, availability 96, change 100, consistency 86 (6/7). Adds wrong-size, kit-keeps-other-part, parallel calls, 42 targeted discovery questions |
 
 ## Score breakdown per attempt
 

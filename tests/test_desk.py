@@ -439,3 +439,20 @@ def test_wrong_size_is_the_customers_fit_not_a_halden_error():
     assert not read_ticket("Returning the hiking socks from HO-131, unused, wrong size.").halden_error
     assert read_ticket("You sent me the wrong size jacket").halden_error
     assert read_ticket("The wrong item arrived").halden_error
+
+
+def test_a_ticket_resent_under_a_new_request_id_gets_the_same_answer_and_no_second_action():
+    world = FakeWorld(order=order_raw(price=18000, delivered="2026-12-10"))
+    door = make(world)
+    seed_product(door)
+
+    async def flow():
+        a = await deliver(door, "TK-1", {"ticket_id": "T1", "order_id": "O1"})
+        calls = len(world.calls)
+        b = await deliver(door, "again-TK-1", {"ticket_id": "T1", "order_id": "O1"})
+        return a, b, calls
+
+    a, b, calls = run(flow())
+    assert b["summary"] == a["summary"] and b["status"] == a["status"]
+    assert b["request_id"] == "again-TK-1"
+    assert len(world.calls) == calls  # nothing was asked or done the second time

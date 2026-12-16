@@ -223,7 +223,16 @@ class FrontDoor:
         else:
             world = self._world(product["mcp_url"], product["app_token"])
             if kind == "ticket.created":
-                status, summary = await self.desk.handle_ticket(world, product, payload, str(args.get("virtual_now")))
+                # A ticket re-sent under a NEW request id ("again-TK-1") must get the SAME answer and
+                # must not be worked twice (its order is already refunded, so a second pass would differ).
+                tkey = f"ticket:{product.get('run_id')}:{payload.get('ticket_id')}"
+                first = self.store.get(tkey) if payload.get("ticket_id") else None
+                if first:
+                    status, summary = first["status"], first["summary"]
+                else:
+                    status, summary = await self.desk.handle_ticket(world, product, payload, str(args.get("virtual_now")))
+                    if payload.get("ticket_id") and status in ("handled", "deferred"):
+                        self.store.set(tkey, {"status": status, "summary": summary})
             elif kind == "approval.decided":
                 status, summary = await self.desk.handle_approval(world, payload, product.get("run_id"))
             else:
