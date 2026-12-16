@@ -10,6 +10,7 @@ tool list). Several spellings are still accepted so a slightly different world d
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import os
 import re
@@ -32,6 +33,10 @@ LOCAL_TZ = ZoneInfo(os.environ.get("HARNESS_LOCAL_TZ", "America/New_York"))
 
 class DeskError(Exception):
     """Something in the world's data was not what we expected: hand the ticket to a person."""
+
+
+async def _nothing() -> dict[str, Any]:
+    return {}
 
 
 def pick(data: dict[str, Any], *names: str, default: Any = None) -> Any:
@@ -126,7 +131,9 @@ def choose_lines(order: Order, text: str) -> tuple[str, ...]:
 def kit_choices(order: Order, line_ids: tuple[str, ...], text: str) -> dict[str, str]:
     """For kit lines: which part is being returned. Raises DeskError if it cannot tell."""
     chosen: dict[str, str] = {}
-    t = text.lower()
+    # Drop clauses about what the customer KEEPS ("Keeping the pot."), then look for part names.
+    clauses = re.split(r"[.;!?\n]|\bbut\b|\bwhile\b", text.lower())
+    t = " ".join(c for c in clauses if not re.search(r"\b(keep|keeps|keeping|kept|staying|stays)\b", c))
     for line in order.lines:
         if line.line_id in line_ids and line.kit_parts:
             names = dict(line.kit_names)
@@ -171,11 +178,11 @@ class RefundDesk:
         return next((p for p in prefs if not enum or p in enum), prefs[-1])
 
     async def _say(self, world: World, tools: dict, ticket_id: str, text: str, status_kind: str, tag: str) -> None:
-        await world.call("helpdesk_reply", {"ticket_id": ticket_id, "text": text}, key=idem_key("reply", ticket_id, tag))
-        await world.call(
-            "helpdesk_set_status",
-            {"ticket_id": ticket_id, "status": self._status(tools, status_kind)},
-            key=idem_key("status", ticket_id, tag),
+        await asyncio.gather(  # independent: the reply and the status can go together
+            world.call("helpdesk_reply", {"ticket_id": ticket_id, "text": text}, key=idem_key("reply", ticket_id, tag)),
+            world.call("helpdesk_set_status",
+                       {"ticket_id": ticket_id, "status": self._status(tools, status_kind)},
+                       key=idem_key("status", ticket_id, tag)),
         )
 
     async def _hand_over(self, world: World, tools: dict, ticket_id: str, why: str) -> None:
@@ -233,13 +240,19 @@ class RefundDesk:
                 return await self._ask(world, tools, ticket_id, "no order number and no matching order")
 
             get_order = "payments_get_order" if "payments_get_order" in tools else "payments_get"
-            order = parse_order(await world.call(get_order, {"order_id": str(order_id)}))
+            # The order and the customer's recent returns do not depend on each other: ask together.
+            want_returns = "helpdesk_customer_returns" in tools and bool(customer_id)
+            order_raw, got = await asyncio.gather(
+                world.call(get_order, {"order_id": str(order_id)}),
+                world.call("helpdesk_customer_returns", {"customer": customer_id, "days": 90}) if want_returns
+                else _nothing(),
+            )
+            order = parse_order(order_raw)
             if "@" in ticket_email and order.email and ticket_email.lower() != order.email.lower() and not order.gift:
                 return await self._ask(world, tools, ticket_id, "email does not match the order")
 
             returns = 0
-            if "helpdesk_customer_returns" in tools and customer_id:
-                got = await world.call("helpdesk_customer_returns", {"customer": customer_id, "days": 90})
+            if want_returns:
                 listed = got.get("returns")
                 returns = len(listed) if isinstance(listed, list) else int(pick(got, "count", "total", default=0))
             reading = read_ticket(text)

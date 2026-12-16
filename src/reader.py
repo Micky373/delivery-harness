@@ -44,7 +44,7 @@ DEFECT = [
     r"\bfailed after\b", r"\bblew out\b", r"\bblown out\b",
     r"\bbent\b", r"\bholes?\b", r"\bwarped\b", r"\bdented\b", r"\bunusable\b", r"\bdead on arrival\b",
 ]
-HALDEN_ERROR = [r"\bwrong (item|size|colou?r|product)\b", r"\bsent (me )?the wrong\b", r"\bdamaged\b",
+HALDEN_ERROR = [r"\bwrong (item|product)\b", r"\b(sent|shipped|delivered|gave)( me)?( the| a)? wrong\b", r"\bdamaged\b",
                 r"\barrived (cracked|broken|damaged)\b", r"\bcracked\b", r"\bnot what i ordered\b"]
 NOT_USED = [r"\bunused\b", r"\bunworn\b", r"\bnever (been )?(used|worn)\b", r"\bnot (been )?(used|worn)\b",
             r"\btags? (are )?(still )?on\b", r"\bunopened\b", r"\bbrand new\b"]

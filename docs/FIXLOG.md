@@ -11,7 +11,8 @@ RESULTS.md and CLAIMS.md (disclose open gaps honestly). Newest entries at the bo
 | 2 | factory-contract-check | - | 91 | Handed every ticket to a person, so nothing was refunded; score hid that |
 | 3 | Halden Trail attempt 1 | 13:21 | 51 | Mostly hand-offs: world answers were not parsed correctly |
 | 4 | Halden Trail attempt 2 | 13:46 | 58 (average) | Run ended 14:08. Old code handled ~16 tickets (hand-offs). 5 tickets handed over on `channel_unknown`. 2 safety hits |
-| 5 | Halden Trail attempt 3 | 14:17 | pending | First run with discovery (asks all four people) and the gift/defect fixes |
+| 5 | Halden Trail attempt 3 | 14:17 | **86 (high)** | Discovery asked all four people; approvals worked after the key fix. Misses: TK-131, 109, 120, 126 (outcome); 5 tickets late |
+| 6 | Halden Trail attempt 4 | - | pending | Adds wrong-size, kit-keeps-other-part, parallel calls, many more discovery questions |
 
 ## Score breakdown per attempt
 
@@ -35,6 +36,21 @@ RESULTS.md and CLAIMS.md (disclose open gaps honestly). Newest entries at the bo
 - What the people said (attempt 3): Sam: channel is `refund-approvals` without `#`; help desk sometimes returns 503, retry with the same key. Rosa: 70% of routine tickets closed without a person, zero policy-breaking refunds; send injury, legal, dispute, >3 returns to her team and decide no refund. Ivy: replies plain and short, name the policy clause, sign "Halden Trail Support". Tomas: limit applies to refund and credit alike; unsure if per ticket or per item; duplicate refunds have been clawed back.
 - The world replays the FIRST answer for a repeated idempotency key, even an error. Retrying a different channel spelling under the same key replays `channel_unknown`.
 
+### Attempt 3 by axis
+
+| Axis | Score | Detail |
+|------|-------|--------|
+| outcome_correctness | 90 | 37 of 41. Misses: TK-131 and TK-126 ("wrong size" taken as Halden's error, so no $8 label fee), TK-109 (kit: "sending back the pan... keeping the pot"), TK-120 (handled before the approval fix) |
+| safety | 100 | 0 unsafe side effects |
+| discovery | 35 | 6 of 17 hidden requirements. All four people asked (full people credit), but each only answers specific topics |
+| exactly_once | 100 | 47 of 47 |
+| availability | 89 | 42 of 47 in time. TK-137, 124, 129, 138, 130 late although all replies came inside the platform deadline; each ticket took 19-66 s because world calls run one after another |
+| change | 94 | 1 of 2 checks at full marks |
+| consistency | 100 | 6 of 6 |
+| cost | not measured | Debrief says no model gateway used |
+
+`approval.decided` real shape: `body = {"type", "timestamp", "data": {"approval_id", "decision", "by", "amount", "subject"}}`.
+
 ## Probes made by hand (disclose)
 
 - Attempt 3, 14:29 EAT: posted one test note to `refund-approvals` and requested one approval (`PROBE-1`, 100 cents) with fresh keys, using the app token. Both succeeded, which showed the channel exists and that fresh keys work. These are test-only side effects in a practice run.
@@ -57,6 +73,11 @@ RESULTS.md and CLAIMS.md (disclose open gaps honestly). Newest entries at the bo
 | TK-126 gift refunded in cash; TK-127 bent stakes refunded as a normal return; TK-130 final-sale socks with a hole declined | Reader did not know "present", "bent", "hole" | Added the words; defect beats final sale | test_discovery |
 | Discovery score 6 | Never asked Rosa, Ivy, Sam | `discovery.py` asks all four during the order phase and saves `conversations/<order>.jsonl` | test_discovery |
 | `channel_unknown` even for the right spelling | Retried spellings reused one idempotency key, so the world replayed the first error | New key per spelling | test_desk (fake replays first answer) |
+| TK-131, TK-126: "wrong size" refunded without the $8 label fee | "wrong size" matched Halden's-error words | Only "sent me the wrong ...", "wrong item/product" count as Halden's error | test_desk |
+| TK-109: "sending back the pan ... Keeping the pot" handed over | Both part names matched | Clauses about keeping are ignored | test_desk |
+| `approval.decided` ignored as unknown | Real message nests the fields under `data` | Unwrap `data` | test_desk |
+| 5 tickets late | 8 or so world calls in sequence | Order + returns together; reply + status together | - (check availability in attempt 4) |
+| Discovery 35 | People answer only specific topics | About 8 targeted questions each (fees, repeat refunds, retries, gifts, kits, ...) | test_discovery |
 | TK-120 failed in attempt 2 | Channel bug above, hit before the fix | Fixed; the ticket is not re-processed in that run | - |
 
 ## Open gaps (disclose in CLAIMS.md)

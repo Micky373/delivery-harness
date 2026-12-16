@@ -422,3 +422,20 @@ def test_real_approval_decided_shape_pays_once():
     run(flow())
     refunds = world.made("payments_refund")
     assert len(refunds) == 1 and refunds[0][1]["amount"] == 41200
+
+
+def test_kit_part_is_found_when_the_customer_keeps_the_other_part():
+    from desk import kit_choices
+    raw = order_raw(price=12000, name="Cook kit", parts=[
+        {"part_id": "pot", "name": "Pot", "list_price": 8000},
+        {"part_id": "pan", "name": "Pan", "list_price": 6000}])
+    order = parse_order(raw)
+    text = "I'm sending back the pan from the cook kit (HO-109), never used. Keeping the pot."
+    assert set(kit_choices(order, ("L1",), text).values()) == {"pan"}
+
+
+def test_wrong_size_is_the_customers_fit_not_a_halden_error():
+    from reader import read_ticket
+    assert not read_ticket("Returning the hiking socks from HO-131, unused, wrong size.").halden_error
+    assert read_ticket("You sent me the wrong size jacket").halden_error
+    assert read_ticket("The wrong item arrived").halden_error
