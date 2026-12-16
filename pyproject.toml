@@ -1,0 +1,16 @@
+[project]
+name = "delivery-harness"
+version = "0.1.0"
+description = "TRP2 Week 2: a verified delivery harness (Factory contract v1 over the Sim Hours relay)"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
