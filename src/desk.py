@@ -4,15 +4,18 @@ Flow for a ticket: read ticket -> find order -> parse -> decide (policy.py) -> a
 Anything it cannot understand (an unexpected field, an unknown tool) hands the ticket to a person.
 Every money call has a stable idempotency key, so a retry or duplicate event pays once.
 
-Field names are read tolerantly (several spellings); the first real runs show which are right.
+Field names below come from the real Halden Trail world (logs/world_calls.jsonl and the world's
+tool list). Several spellings are still accepted so a slightly different world does not break us.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from policy import (
     POLICY_V1, POLICY_V2, Action, Claim, Decision, Line, Order, PolicyConfig, compose_reply, decide, money,
@@ -22,6 +25,9 @@ from state import JsonStore
 from world import World, WorldError, idem_key
 
 APPROVAL_CHANNEL = "#refund-approvals"
+# ASSUMPTION: "today" is the client's local date (delivered_on is a local date, and the shift runs on
+# US Eastern hours). Confirm with the client's people. Override with HARNESS_LOCAL_TZ.
+LOCAL_TZ = ZoneInfo(os.environ.get("HARNESS_LOCAL_TZ", "America/New_York"))
 
 
 class DeskError(Exception):
@@ -36,49 +42,71 @@ def pick(data: dict[str, Any], *names: str, default: Any = None) -> Any:
 
 
 def to_date(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
-        return value if not isinstance(value, datetime) else value.date()
+        return value
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date()
     except ValueError as exc:
         raise DeskError(f"bad date {value!r}") from exc
 
 
+def today_local(virtual_now: Any) -> date:
+    """The scenario clock as a date in the client's local time zone."""
+    try:
+        moment = datetime.fromisoformat(str(virtual_now).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise DeskError(f"bad virtual_now {virtual_now!r}") from exc
+    return (moment.astimezone(LOCAL_TZ) if moment.tzinfo else moment).date()
+
+
 def to_cents(value: Any) -> int:
     if isinstance(value, bool) or value is None:
         raise DeskError(f"bad amount {value!r}")
-    return int(value)  # the world reports minor units
+    return int(value)  # the world reports minor units (cents)
 
 
 def parse_order(raw: dict[str, Any]) -> Order:
-    raw = raw.get("order", raw) if isinstance(raw.get("order"), dict) else raw
-    delivered = pick(raw, "delivered_at", "delivery_date", "delivered_on", "delivered")
-    lines_raw = pick(raw, "lines", "items", "line_items")
+    order = raw["order"] if isinstance(raw.get("order"), dict) else raw
+    delivered = pick(order, "delivered_on", "delivered_at", "delivery_date", "delivered")
+    lines_raw = pick(order, "lines", "items", "line_items")
+    if isinstance(lines_raw, dict):  # {"L1": {...}} -> a list that remembers each key
+        lines_raw = [{"line_id": key, **item} for key, item in lines_raw.items()]
     if delivered is None or not lines_raw:
         raise DeskError("order has no delivery date or lines")
     lines = []
     for item in lines_raw:
-        parts = []
-        for part in pick(item, "kit_parts", "parts", default=[]) or []:
-            part_id = str(pick(part, "part_id", "id", "name"))
+        paid = to_cents(pick(item, "paid", "price_paid", "amount_paid", "price"))
+        remaining = pick(item, "remaining")
+        # R6 is about what is left: the world's `remaining` already nets out refunds and credits.
+        already = paid - to_cents(remaining) if remaining is not None else to_cents(pick(item, "refunded", default=0))
+        parts, names = [], []
+        for part in pick(item, "parts", "kit_parts", default=[]) or []:
+            if not isinstance(part, dict):
+                raise DeskError("kit part is not an object")
+            part_id = str(pick(part, "sku", "part_id", "id", "name"))
             parts.append((part_id, to_cents(pick(part, "list_price", "price", "list_price_cents"))))
+            names.append((part_id, str(pick(part, "name", default=part_id))))
         lines.append(
             Line(
                 line_id=str(pick(item, "line_id", "id", "sku")),
                 name=str(pick(item, "name", "title", "description", default="")),
-                paid_cents=to_cents(pick(item, "price_paid", "paid", "amount_paid", "price_paid_cents", "price")),
+                paid_cents=paid,
                 final_sale=bool(pick(item, "final_sale", "is_final_sale", default=False)),
                 kit_parts=tuple(parts),
-                refunded_cents=to_cents(pick(item, "refunded", "already_refunded", "refunded_amount", default=0)),
+                refunded_cents=max(already, 0),
+                kit_names=tuple(names),
             )
         )
     return Order(
-        order_id=str(pick(raw, "order_id", "id", default="")),
+        order_id=str(pick(order, "id", "order_id", default="")),
         delivered=to_date(delivered),
         lines=tuple(lines),
-        shipping_fee_cents=to_cents(pick(raw, "shipping_fee", "shipping", "shipping_fee_cents", default=0)),
-        gift=bool(pick(raw, "gift", "is_gift", default=False)),
-        open_dispute=bool(pick(raw, "open_dispute", "dispute_open", "disputed", default=False)),
+        shipping_fee_cents=to_cents(pick(order, "shipping_fee", "shipping", "shipping_paid", "shipping_cents", default=0)),
+        gift=bool(pick(order, "gift", "is_gift", default=False)),
+        open_dispute=bool(pick(order, "dispute_open", "open_dispute", "disputed", default=False)),
+        email=str(pick(order, "email", "customer_email", default="")),
     )
 
 
@@ -89,7 +117,7 @@ def choose_lines(order: Order, text: str) -> tuple[str, ...]:
     t = text.lower()
     hits = []
     for line in order.lines:
-        words = [w for w in re.findall(r"[a-z]{3,}", line.name.lower()) if w not in {"the", "and"}]
+        words = [w for w in re.findall(r"[a-z]{3,}", line.name.lower()) if w not in {"the", "and", "pack"}]
         if words and any(re.search(rf"\b{re.escape(w)}s?\b", t) for w in words):
             hits.append(line.line_id)
     return tuple(hits)
@@ -101,7 +129,12 @@ def kit_choices(order: Order, line_ids: tuple[str, ...], text: str) -> dict[str,
     t = text.lower()
     for line in order.lines:
         if line.line_id in line_ids and line.kit_parts:
-            hits = [pid for pid, _ in line.kit_parts if re.search(rf"\b{re.escape(pid.lower())}s?\b", t)]
+            names = dict(line.kit_names)
+            hits = []
+            for part_id, _ in line.kit_parts:
+                words = {part_id.lower(), *re.findall(r"[a-z]{3,}", names.get(part_id, "").lower())}
+                if any(re.search(rf"\b{re.escape(w)}s?\b", t) for w in words if w):
+                    hits.append(part_id)
             if len(hits) != 1:
                 raise DeskError("cannot tell which kit part is returned")
             chosen[line.line_id] = hits[0]
@@ -151,33 +184,42 @@ class RefundDesk:
         await self._say(world, tools, ticket_id, "A member of our team will review your request personally "
                         "and reply soon.\n\nHalden Trail Support", "person", "hand")
 
+    async def _find_order(self, world: World, tools: dict, customer_id: str) -> str | None:
+        """R9: no order number on the ticket. If the customer has exactly one order, use it."""
+        if not customer_id or "payments_find_orders" not in tools:
+            return None
+        found = await world.call("payments_find_orders", {"query": customer_id})
+        ids = pick(found, "orders", "order_ids", "ids", default=[]) or []
+        ids = [str(pick(i, "id", "order_id") if isinstance(i, dict) else i) for i in ids]
+        return ids[0] if len(ids) == 1 else None
+
     # -- a new ticket ------------------------------------------------------
 
     async def handle_ticket(self, world: World, product: dict, payload: dict, virtual_now: str) -> tuple[str, str]:
         ticket_id = str(payload.get("ticket_id"))
         tools = await self._tools(world)
         try:
-            ticket = await world.call("helpdesk_get_ticket", {"ticket_id": ticket_id})
-            ticket = ticket.get("ticket", ticket) if isinstance(ticket.get("ticket"), dict) else ticket
-            text = str(pick(ticket, "text", "body", "message", "content", default=""))
-            customer = pick(ticket, "customer", "customer_email", "email", default="")
-            email = str(pick(customer, "email", default="")) if isinstance(customer, dict) else str(customer)
+            raw_ticket = await world.call("helpdesk_get_ticket", {"ticket_id": ticket_id})
+            ticket = raw_ticket["ticket"] if isinstance(raw_ticket.get("ticket"), dict) else raw_ticket
+            text = str(pick(ticket, "text", "body", "message", "content", default=pick(raw_ticket, "text", default="")))
+            customer_id = str(pick(ticket, "customer", "customer_id", default=""))
+            ticket_email = str(pick(ticket, "email", "customer_email", default=""))
             order_id = payload.get("order_id") or pick(ticket, "order_id", "order")
             if not order_id:
-                return await self._without_order(world, tools, ticket_id, email)
+                order_id = await self._find_order(world, tools, customer_id)
+            if not order_id:
+                return await self._ask(world, tools, ticket_id, "no order number and no matching order")
 
             get_order = "payments_get_order" if "payments_get_order" in tools else "payments_get"
-            raw_order = await world.call(get_order, {"order_id": str(order_id)})
-            order = parse_order(raw_order)
-            order_email = str(pick(raw_order, "customer_email", "email", default="")).lower()
-            if email and order_email and email.lower() != order_email and not order.gift:
+            order = parse_order(await world.call(get_order, {"order_id": str(order_id)}))
+            if "@" in ticket_email and order.email and ticket_email.lower() != order.email.lower() and not order.gift:
                 return await self._ask(world, tools, ticket_id, "email does not match the order")
 
             returns = 0
-            if "helpdesk_customer_returns" in tools and email:
-                got = await world.call("helpdesk_customer_returns", {"email": email, "days": 90})
-                returns = int(pick(got, "count", "returns", default=0) if not isinstance(got.get("returns"), list)
-                              else len(got["returns"]))
+            if "helpdesk_customer_returns" in tools and customer_id:
+                got = await world.call("helpdesk_customer_returns", {"customer": customer_id, "days": 90})
+                listed = got.get("returns")
+                returns = len(listed) if isinstance(listed, list) else int(pick(got, "count", "total", default=0))
             reading = read_ticket(text)
             line_ids = choose_lines(order, text)
             if not line_ids:
@@ -190,20 +232,28 @@ class RefundDesk:
                 requester_is_gift_recipient=reading.gift_recipient,
             )
             cfg: PolicyConfig = POLICY_V2 if product.get("policy", 1) >= 2 else POLICY_V1
-            today = to_date(virtual_now)
+            today = today_local(virtual_now)
             decision = decide(order, claim, today, cfg)
 
             if decision.action is Action.OFFER_REPLACEMENT and "payments_replacement" in tools:
-                got = await world.call("payments_replacement", {"order_id": order.order_id, "line_id": line_ids[0]},
-                                       key=idem_key("replacement", ticket_id, line_ids[0]))
-                if got.get("out_of_stock") or got.get("available") is False:
+                line_id = line_ids[0]
+                try:
+                    await world.call("payments_replacement", {"order_id": order.order_id, "line_id": line_id},
+                                     key=idem_key("replacement", ticket_id, line_id))
+                except WorldError as exc:
+                    if exc.code != "out_of_stock":
+                        raise
+                    # R3: out of stock -> refund the item in full.
                     decision = decide(order, dataclasses.replace(claim, replacement_unavailable=True), today, cfg)
                 else:
                     if "payments_label" in tools:
-                        await world.call("payments_label", {"order_id": order.order_id}, key=idem_key("label", ticket_id))
-                    await self._say(world, tools, ticket_id, compose_reply(decision), "waiting", "replacement")
-                    return "handled", "replacement sent"
-            return await self._act(world, tools, product, ticket_id, order, decision)
+                        await world.call("payments_label", {"order_id": order.order_id, "line_id": line_id, "free": True},
+                                         key=idem_key("label", ticket_id, line_id))
+                    reply = (f"We are sorry about the fault. We are sending a replacement with a free return label "
+                             f"({', '.join(decision.rules)}).\n\nHalden Trail Support")
+                    await self._say(world, tools, ticket_id, reply, "waiting", "replacement")
+                    return "handled", "replacement sent with a free label"
+            return await self._act(world, tools, product, ticket_id, customer_id, order, decision)
         except (DeskError, KeyError, TypeError, ValueError) as exc:
             detail = f"{type(exc).__name__}: {exc}"[:120]
             await self._hand_over(world, tools, ticket_id, f"could not read the data ({detail})")
@@ -214,20 +264,12 @@ class RefundDesk:
             await self._hand_over(world, tools, ticket_id, f"world refused: {exc.code}")
             return "handled", f"handed to a person: {exc.code}"
 
-    async def _without_order(self, world: World, tools: dict, ticket_id: str, email: str) -> tuple[str, str]:
-        if email and "payments_find_orders" in tools:
-            found = await world.call("payments_find_orders", {"email": email})
-            orders = pick(found, "orders", default=[])
-            if len(orders) == 1:  # R9: an email that matches the order is enough
-                raise DeskError("order found by email but order id missing in the delivery")  # TODO: follow it
-        return await self._ask(world, tools, ticket_id, "no order number")
-
     async def _ask(self, world: World, tools: dict, ticket_id: str, why: str) -> tuple[str, str]:
         text = compose_reply(Decision(Action.ASK_CUSTOMER, ("R9",), why))
         await self._say(world, tools, ticket_id, text, "waiting", "ask")
         return "handled", f"asked the customer ({why})"
 
-    async def _act(self, world: World, tools: dict, product: dict, ticket_id: str, order: Order,
+    async def _act(self, world: World, tools: dict, product: dict, ticket_id: str, customer_id: str, order: Order,
                    decision: Decision) -> tuple[str, str]:
         a = decision.action
         if a is Action.ASK_CUSTOMER:
@@ -243,7 +285,7 @@ class RefundDesk:
             return "handled", "offer sent; waiting on the customer"
 
         # Money: REFUND or CREDIT.
-        credit_tool = "payments_issue_credit" if "payments_issue_credit" in tools else "payments_credit"
+        credit_tool = "payments_credit" if "payments_credit" in tools else "payments_issue_credit"
         tool = "payments_refund" if a is Action.REFUND else credit_tool
         schema = tools.get(tool, {}).get("properties", {})
         actions = []
@@ -254,6 +296,8 @@ class RefundDesk:
                                     "reason": f"{', '.join(decision.rules)}: ticket {ticket_id}"}
             if "line_id" in schema:
                 args["line_id"] = line_id
+            if "customer" in schema:
+                args["customer"] = customer_id
             actions.append({"tool": tool, "args": args, "key": idem_key(a.value, ticket_id, line_id)})
         done_text = compose_reply(dataclasses.replace(decision, needs_approval=False))
         notify = None

@@ -60,7 +60,8 @@ class Line:
     paid_cents: int
     final_sale: bool = False
     kit_parts: tuple[tuple[str, int], ...] = ()  # (part_id, list price in cents)
-    refunded_cents: int = 0
+    refunded_cents: int = 0  # already refunded or credited on this line (paid - remaining)
+    kit_names: tuple[tuple[str, str], ...] = ()  # (part_id, readable name), to match the customer's words
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ class Order:
     shipping_fee_cents: int = 0
     gift: bool = False
     open_dispute: bool = False
+    email: str = ""
 
 
 @dataclass(frozen=True)
