@@ -104,14 +104,14 @@ async def handle(client: Any, door: FrontDoor, item: dict[str, Any], gate: async
     try:
         if kind in ("call", "health"):
             if tool in FAST_TOOLS:
-                output = await asyncio.wait_for(door.call(tool, dict(item.get("args") or {})), 40)
+                output = await asyncio.wait_for(door.call(tool, dict(item.get("args") or {})), 55)
             else:
                 async with gate:  # the gate covers the work only, never the reply
-                    output = await asyncio.wait_for(door.call(tool, dict(item.get("args") or {})), 40)
+                    output = await asyncio.wait_for(door.call(tool, dict(item.get("args") or {})), 55)
             await reply(client, message_id, output=output)
         elif kind == "webhook":
             async with gate:
-                await asyncio.wait_for(door.webhook(item), 40)
+                await asyncio.wait_for(door.webhook(item), 55)
             await reply(client, message_id, output={})
         elif kind == "probe":
             # TODO: confirm the exact probe shape against the contract check.
