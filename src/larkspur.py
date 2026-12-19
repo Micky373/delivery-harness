@@ -203,6 +203,7 @@ def params(product: dict) -> dict:
             "missing_over": p.get("missing_approval_over_cents"),
             "missing_channel": str(p.get("missing_approval_channel", p.get("accounts_channel", "accounts"))),
             "spoiled_action": str(p.get("spoiled_photo_action", "credit")),
+            "meal_price": int(p.get("meal_price_cents", 1250)),
             "cutoffs": dict(p.get("cutoffs") or {})}
 
 
@@ -379,6 +380,10 @@ class LarkspurDesk:
                     "amount": amt, "reply": f"sorry your box didn't arrive. We're refunding {money(amt)} to your card.",
                     "summary": f"refund {amt} cents (box never arrived)", "stat": "refund", "claim": "arrived"}
         items = match_items(clean, order)
+        if not items and not order.lines and re.search(r"\bmeals?\b", t):
+            # The order carries only a total. Aoife: "most refunds are a single missing meal, about twelve euro".
+            n = min(count_in(t, ["meal"]), 4)
+            items = [(OrderLine("meal", "meal", self._params[run]["meal_price"], n), n)]
         if not items:
             return {"ask": "sorry about that. Which item was affected? Tell us its name and we'll put it right.",
                     "summary": "asked which item"}

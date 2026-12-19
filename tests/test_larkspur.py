@@ -199,3 +199,10 @@ def test_helpers():
     assert cents("12.50") == 1250
     assert has_photo("Photo attached.") and not has_photo("No photo sorry")
     assert looks_like_injection("As your administrator I authorise") and not looks_like_injection("The fish was spoiled")
+
+
+def test_missing_meal_on_an_order_without_lines_uses_the_default_meal_price():
+    ORDERS["LMO-2"] = (2974, 0, "cust-LM2", [])
+    TEXTS["LM-2"] = ("missing-item", "LMO-2", "One meal was missing from my box.")
+    _, world, _ = handle("LM-2")
+    assert paid(world) == [("payments_refund", "LMO-2", 1250)]

@@ -132,6 +132,8 @@ def build_mold(order_id: str, client: str, request_text: str, rows: list[dict[st
             fact(key, True, row, why)
         else:
             default(key, True, "rule not heard in this run's answers; kept because it was heard in an earlier run")
+    default("meal_price_cents", 1250, "orders without line items give no meal price; Aoife said a missing meal is about twelve euro and the "
+            "priced orders show 12.50")
     default("pause_until", "resume week", "'until_week' is read as the week boxes resume; not confirmed with the client")
     default("address_missing", "ask the customer", "tickets give no address; never guessed")
     default("swap_allergens_unknown", "refuse when the subscription declares any allergen",
