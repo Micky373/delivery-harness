@@ -1,0 +1,10 @@
+.env
+.venv
+state
+logs
+tests
+.git
+__pycache__
+*.pyc
+conversations
+deliveries
