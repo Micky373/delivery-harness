@@ -117,7 +117,14 @@ async def serve_once(url: str, key: str, door: FrontDoor) -> None:
     ):
         log.info("connected to the relay; waiting for items")
         while True:
-            polled = unwrap(await client.call_tool("endpoint_inbox_next", {"wait_s": 20}))
+            try:
+                # short waits: a stalled relay call can swallow an item (lost change order, attempt 2)
+                polled = unwrap(await client.call_tool("endpoint_inbox_next", {"wait_s": 5}))
+            except Exception as exc:  # retry on the same connection; do not tear it down
+                if "Timeout" not in repr(exc):
+                    raise
+                log_event("poll_timeout", {"error": repr(exc)})
+                continue
             item = polled.get("item")
             if not item:
                 continue
