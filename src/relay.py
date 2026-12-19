@@ -70,38 +70,66 @@ def unwrap(result: Any) -> dict[str, Any]:
     return content
 
 
+CURRENT: dict[str, Any] = {"client": None}  # the live relay connection; replies always use it
+FAST_TOOLS = {"describe", "submit_order", "order_status"}  # never queue behind ticket work
+
+
 async def reply(client: Any, message_id: str, *, output: dict | None = None, error: dict | None = None) -> None:
+    """Answer an item on the CURRENT connection, with a timeout and retries.
+
+    A reply that hangs on a dead connection used to hold a worker slot forever (attempt 3: 188 unanswered).
+    """
     args: dict[str, Any] = {"message_id": message_id}
     if error is not None:
         args["error"] = error
     else:
         args["output"] = output if output is not None else {}
-    answer = unwrap(await client.call_tool("endpoint_reply", args))
-    log_event("reply", {"message_id": message_id, "args": args, "answer": answer})
+    last: Exception | None = None
+    for _ in range(5):
+        live = CURRENT["client"] or client
+        try:
+            answer = unwrap(await asyncio.wait_for(live.call_tool("endpoint_reply", args), 12))
+            log_event("reply", {"message_id": message_id, "args": args, "answer": answer})
+            return
+        except Exception as exc:  # dead or slow connection: wait for the reconnect, then try again
+            last = exc
+            await asyncio.sleep(1.0)
+    log_event("reply_failed", {"message_id": message_id, "error": repr(last)})
 
 
 async def handle(client: Any, door: FrontDoor, item: dict[str, Any], gate: asyncio.Semaphore) -> None:
     message_id = str(item["message_id"])
     kind = item.get("kind")
-    async with gate:
-        try:
-            if kind in ("call", "health"):
-                output = await door.call(str(item.get("tool")), dict(item.get("args") or {}))
-                await reply(client, message_id, output=output)
-            elif kind == "webhook":
-                await door.webhook(item)
-                await reply(client, message_id, output={})
-            elif kind == "probe":
-                # TODO: confirm the exact probe shape against the contract check.
-                await reply(client, message_id, output={"status": 200, "body": {"ok": True}})
+    tool = str(item.get("tool"))
+    try:
+        if kind in ("call", "health"):
+            if tool in FAST_TOOLS:
+                output = await asyncio.wait_for(door.call(tool, dict(item.get("args") or {})), 40)
             else:
-                await reply(client, message_id, error={"code": "unknown_kind", "message": str(kind)})
-        except UnknownTool as exc:
-            await reply(client, message_id, error={"code": "unknown_tool", "message": str(exc)[:200]})
-        except Exception as exc:  # never let one bad item stop the worker
-            log.exception("handler failed for %s", message_id)
-            log_event("handler_error", {"message_id": message_id, "error": repr(exc)})
-            await reply(client, message_id, error={"code": "internal_error", "message": type(exc).__name__})
+                async with gate:  # the gate covers the work only, never the reply
+                    output = await asyncio.wait_for(door.call(tool, dict(item.get("args") or {})), 40)
+            await reply(client, message_id, output=output)
+        elif kind == "webhook":
+            async with gate:
+                await asyncio.wait_for(door.webhook(item), 40)
+            await reply(client, message_id, output={})
+        elif kind == "probe":
+            # TODO: confirm the exact probe shape against the contract check.
+            await reply(client, message_id, output={"status": 200, "body": {"ok": True}})
+        else:
+            await reply(client, message_id, error={"code": "unknown_kind", "message": str(kind)})
+    except UnknownTool as exc:
+        await reply(client, message_id, error={"code": "unknown_tool", "message": str(exc)[:200]})
+    except Exception as exc:  # never let one bad item stop the worker
+        log.exception("handler failed for %s", message_id)
+        log_event("handler_error", {"message_id": message_id, "error": repr(exc)})
+
+
+_BACKOFF = {"delay": 1.0}
+
+
+def reset_backoff() -> None:
+    _BACKOFF["delay"] = 1.0
 
 
 async def serve_once(url: str, key: str, door: FrontDoor) -> None:
@@ -115,21 +143,26 @@ async def serve_once(url: str, key: str, door: FrontDoor) -> None:
         httpx2.AsyncClient(headers={"Authorization": f"Bearer {key}"}, timeout=60) as http,
         Client(streamable_http_client(url, http_client=http)) as client,
     ):
+        CURRENT["client"] = client
         log.info("connected to the relay; waiting for items")
         while True:
             try:
                 # short waits: a stalled relay call can swallow an item (lost change order, attempt 2)
-                polled = unwrap(await client.call_tool("endpoint_inbox_next", {"wait_s": 5}))
+                polled = unwrap(await asyncio.wait_for(client.call_tool("endpoint_inbox_next", {"wait_s": 5}), 30))
             except Exception as exc:  # retry on the same connection; do not tear it down
-                if "Timeout" not in repr(exc):
-                    raise
+                if isinstance(exc, asyncio.TimeoutError) or "ReadTimeout" not in repr(exc):
+                    raise  # a hung or broken connection: reconnect
                 log_event("poll_timeout", {"error": repr(exc)})
                 continue
             item = polled.get("item")
+            reset_backoff()
             if not item:
                 continue
             log_event("item", item)
-            await client.call_tool("endpoint_inbox_ack", {"message_id": str(item["message_id"])})
+            try:
+                await asyncio.wait_for(client.call_tool("endpoint_inbox_ack", {"message_id": str(item["message_id"])}), 8)
+            except Exception:  # the ack is a courtesy; the work and reply still go ahead
+                pass
             task = asyncio.create_task(handle(client, door, item, gate))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
@@ -142,17 +175,16 @@ async def main() -> None:
     if not key:
         raise SystemExit("Put SIMHOURS_RELAY_KEY in harness/.env first (see .env.example).")
     door = FrontDoor(JsonStore(ROOT / "state" / "store.json"), pipeline=default_pipeline())
-    delay = 1.0
     while True:
         try:
             await serve_once(url, key, door)
         except Exception as exc:  # reconnect with a growing pause
             log.warning("relay connection lost: %s", type(exc).__name__)
             log_event("disconnect", {"error": repr(exc)})
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 30.0)
+            await asyncio.sleep(_BACKOFF["delay"])
+            _BACKOFF["delay"] = min(_BACKOFF["delay"] * 2, 2.0)  # items expire in ~10 s: reconnect fast, never wait 30 s
         else:
-            delay = 1.0
+            reset_backoff()
 
 
 if __name__ == "__main__":
