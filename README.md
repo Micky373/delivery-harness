@@ -50,5 +50,7 @@ refund desk), `examiner/` (hidden checks and planted bugs).
 | `ledger/` | one JSON line per stage run per product |
 | `deliveries/` | one JSON line per delivery served, per Sim Hours run |
 | `RELEASES.md` | every release (written by the pipeline) |
+| `TRACE.md` | issue → commit → release for each run, read back from the product repository |
+| `molds/` | the mold of the marked run, copied from the product repository |
 | `docs/FIXLOG.md` | run-by-run record of failures, causes and fixes |
 | `examiner/` | the hidden checks; never copied into a product repository |

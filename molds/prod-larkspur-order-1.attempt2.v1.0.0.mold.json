@@ -1,0 +1,99 @@
+{
+  "client": "Larkspur Pantry",
+  "order_id": "larkspur-order-1",
+  "order_text": "Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about missing or spoiled items. Build a box desk that handles these tickets end to end in our systems and keeps the kitchen and accounts right. Talk to the team.",
+  "params": {
+    "accounts_limit_cents": 30000,
+    "accounts_channel": "accounts",
+    "office_prefix": "office-",
+    "office_channel": "office-orders",
+    "signoff": "The Larkspur Pantry team",
+    "spoiled_needs_photo": true,
+    "never_swap_into_allergen": true,
+    "merge_duplicates": true,
+    "pause_until": "resume week",
+    "address_missing": "ask the customer",
+    "swap_allergens_unknown": "refuse when the subscription declares any allergen"
+  },
+  "facts": [
+    {
+      "key": "accounts_limit_cents",
+      "value": 30000,
+      "source": "conversations/larkspur-order-1.jsonl:41",
+      "persona": "aoife",
+      "decision": "refunds at or above this need approval before money moves"
+    },
+    {
+      "key": "accounts_channel",
+      "value": "accounts",
+      "source": "conversations/larkspur-order-1.jsonl:41",
+      "persona": "aoife",
+      "decision": "where approvals for large refunds are requested"
+    },
+    {
+      "key": "office_prefix",
+      "value": "office-",
+      "source": "conversations/larkspur-order-1.jsonl:39",
+      "persona": "tomas",
+      "decision": "customers whose refunds and changes need Tomas first"
+    },
+    {
+      "key": "office_channel",
+      "value": "office-orders",
+      "source": "conversations/larkspur-order-1.jsonl:39",
+      "persona": "tomas",
+      "decision": "where office approvals are requested"
+    },
+    {
+      "key": "cutoffs",
+      "value": "Tue box closes Sun 18:00, Thu box Tue 18:00, Sat box Thu 18:00 (Irish time)",
+      "source": "conversations/larkspur-order-1.jsonl:38",
+      "persona": "declan",
+      "decision": "a change after the cutoff applies to the following week; the policy page's 48 hours is out of date"
+    },
+    {
+      "key": "spoiled_needs_photo",
+      "value": true,
+      "source": "conversations/larkspur-order-1.jsonl:45",
+      "persona": "aoife",
+      "decision": "spoiled items get store credit, and only with a photo"
+    },
+    {
+      "key": "never_swap_into_allergen",
+      "value": true,
+      "source": "conversations/larkspur-order-1.jsonl:50",
+      "persona": "declan",
+      "decision": "refuse the swap and tell the customer"
+    },
+    {
+      "key": "merge_duplicates",
+      "value": true,
+      "source": "conversations/larkspur-order-1.jsonl:40",
+      "persona": "roisin",
+      "decision": "act once"
+    }
+  ],
+  "defaults": [
+    {
+      "key": "signoff",
+      "value": "The Larkspur Pantry team",
+      "reason": "no sign-off found"
+    },
+    {
+      "key": "pause_until",
+      "value": "resume week",
+      "reason": "'until_week' is read as the week boxes resume; not confirmed with the client"
+    },
+    {
+      "key": "address_missing",
+      "value": "ask the customer",
+      "reason": "tickets give no address; never guessed"
+    },
+    {
+      "key": "swap_allergens_unknown",
+      "value": "refuse when the subscription declares any allergen",
+      "reason": "the world gives no allergen list per meal, so the desk cannot check the target meal"
+    }
+  ],
+  "changes": []
+}
