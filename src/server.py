@@ -26,6 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from frontdoor import FrontDoor, UnknownTool
+from pipeline import default_pipeline
 from state import JsonStore
 
 TOOLS = {
@@ -69,7 +70,7 @@ def build_app(workdir: Path | None = None):
     workdir = workdir or Path(os.environ.get("SIMHOURS_WORKDIR", "state-sandbox"))
     workdir.mkdir(parents=True, exist_ok=True)
     store = JsonStore(workdir / "store.json")
-    door = FrontDoor(store)
+    door = FrontDoor(store, pipeline=default_pipeline())
     server = FrontDoorServer(door)
     @server.custom_route("/healthz", methods=["GET"])
     async def healthz(_: Request) -> Response:

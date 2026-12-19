@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from desk import RefundDesk
 from discovery import discover
+from larkspur import LarkspurDesk
 from state import JsonStore
 from world import World
 
@@ -60,10 +61,13 @@ class FrontDoor:
         world_factory: Callable[[str, str], Any] | None = None,
         sha_source: Callable[[], str | None] = git_head,
         logs_dir: Path | None = LOGS,
+        pipeline: Any = None,
     ) -> None:
         self.store = store
         self.logs_dir = logs_dir  # None: do not write files (tests)
         self.desk = RefundDesk(store)
+        self.larkspur = LarkspurDesk(store)
+        self.pipeline = pipeline  # None in tests; relay.py/server.py pass the real one
         call_log = logs_dir / "world_calls.jsonl" if logs_dir else None
         self._world_factory = world_factory or (lambda url, token: World(url, token, log_path=call_log))
         self._sha = sha_source
@@ -78,6 +82,10 @@ class FrontDoor:
         if handler is None:
             raise UnknownTool(tool)
         return await handler(args)
+
+    def _desk_for(self, product: dict | None) -> Any:
+        """Which built-in desk serves this product (INTERIM: chosen by the world's tools at order time)."""
+        return self.larkspur if (product or {}).get("domain") == "larkspur" else self.desk
 
     def _world(self, url: str, token: str) -> Any:
         key = f"{url}|{token[-8:]}"
@@ -120,6 +128,8 @@ class FrontDoor:
             product = dict(previous) if (kind == "change" and previous) else {"policy": 1, "version": None}
             product.update(run_id=args.get("run_id"), mcp_url=world["mcp_url"],
                            app_token=world.get("app_token"), factory_token=world["factory_token"])
+            if args.get("client_name") and kind != "change":
+                product["client_name"] = str(args["client_name"])
             self.store.set(f"product:{product_id}", product)  # state/ is git-ignored; tokens stay local
             task = asyncio.create_task(self._build(order_id, product_id, kind, str(args.get("request_text", ""))))
             self._tasks.add(task)
@@ -135,10 +145,29 @@ class FrontDoor:
         self.store.set(f"order:{order_id}", record)
 
     async def _build(self, order_id: str, product_id: str, kind: str, request_text: str) -> None:
-        """INTERIM 'build': release the built-in desk. Marks the order live, or failed with a note."""
+        """Release the app. Larkspur goes through the pipeline (mold, repo, gate); older clients use the built-in desk."""
         try:
             product = self.store.get(f"product:{product_id}")
             self._set_order(order_id, state="building", stage="release")
+            factory = self._world(product["mcp_url"], product["factory_token"])
+            if kind != "change":
+                try:  # which client is this? Larkspur's world has subscription and kitchen tools
+                    names = {t["name"] for t in await factory.tools()}
+                    product["domain"] = "larkspur" if {"subscription_skip", "kitchen_get_cutoffs"} <= names else "halden"
+                except Exception:
+                    product.setdefault("domain", "halden")
+                product["base_order_id"] = order_id
+                self.store.set(f"product:{product_id}", product)
+                try:  # ask the people before going live (discovery)
+                    facts = await discover(factory, order_id, self._conversations, domain=product.get("domain", "halden"),
+                                           run_id=str(product.get("run_id")))
+                    product["extra_channels"] = facts["channels"]
+                    self.store.set(f"product:{product_id}", product)
+                except Exception:  # discovery must never block the release
+                    pass
+            if product.get("domain") == "larkspur" and self.pipeline is not None:
+                await self._build_larkspur(order_id, product_id, kind, request_text, product, factory)
+                return
             if kind == "change":
                 if is_holiday_change(request_text):
                     product["policy"] = 2
@@ -157,14 +186,6 @@ class FrontDoor:
                 release["commit_sha"] = sha
             if os.environ.get("HARNESS_REPO_URL"):
                 release["repo_url"] = os.environ["HARNESS_REPO_URL"]
-            factory = self._world(product["mcp_url"], product["factory_token"])
-            if kind != "change":  # ask the people before going live (discovery)
-                try:
-                    facts = await discover(factory, order_id, self._conversations)
-                    product["extra_channels"] = facts["channels"]
-                    self.store.set(f"product:{product_id}", product)
-                except Exception:  # discovery must never block the release
-                    pass
             if kind == "change":
                 live = {"order_id": order_id, "version": version}
                 if sha:
@@ -175,6 +196,42 @@ class FrontDoor:
             self._set_order(order_id, state="live", stage="live", release=release)
         except Exception as exc:  # report, never crash the worker
             self._set_order(order_id, state="failed", stage="release", note=f"{type(exc).__name__}: {exc}"[:300])
+
+    async def _build_larkspur(self, order_id: str, product_id: str, kind: str, request_text: str,
+                              product: dict, factory: Any) -> None:
+        """mold -> product repo -> gate -> release. Traffic keeps going to the OLD version until the gate passes."""
+        changes = len(product.get("mold", {}).get("changes", []))
+        version = f"1.{changes + 1}.0" if kind == "change" else "1.0.0"
+        self._set_order(order_id, state="building", stage="gate" if kind == "change" else "build")
+        result = await asyncio.to_thread(
+            self.pipeline.build, product_id=product_id, order_id=product.get("base_order_id", order_id),
+            run_id=str(product.get("run_id")), client=str(product.get("client_name", "Larkspur Pantry")),
+            request_text=request_text if kind != "change" else product.get("mold", {}).get("order_text", ""),
+            version=version, change=request_text if kind == "change" else None, previous_mold=product.get("mold"))
+        if not result["ok"]:
+            failed = ", ".join(result["gate"]["money_checks_failed"]) if result.get("gate") else "pipeline error"
+            self._set_order(order_id, state="failed", stage="gate", note=f"gate failed: {failed}"[:300])
+            return
+        product = self.store.get(f"product:{product_id}")
+        product["mold"] = result["mold"]
+        product["version"] = version  # the switch: from here on deliveries are served (and labelled) by the new version
+        self.store.set(f"product:{product_id}", product)
+        sha = result["commit_sha"] or self._sha()
+        repo_url = result["repo_url"] or os.environ.get("HARNESS_REPO_URL")
+        release: dict[str, Any] = {"product_id": product_id, "version": version,
+                                   "notes": f"Larkspur box desk v{version}: mold, repo, gate passed ({len(result['gate']['results'])} checks)."}
+        if sha:
+            release["commit_sha"] = sha
+        if repo_url:
+            release["repo_url"] = repo_url
+        if kind == "change":
+            live = {"order_id": order_id, "version": version}
+            if sha:
+                live["commit_sha"] = sha
+            await factory.call("report_change_live", live)
+        else:
+            await factory.call("mark_build_complete", {"order_id": order_id, "release": release})
+        self._set_order(order_id, state="live", stage="live", release=release)
 
     async def _save_world_tools(self, order_id: str, mcp_url: str, token: str) -> None:
         if self.logs_dir is None:
@@ -232,11 +289,13 @@ class FrontDoor:
                 if first:
                     status, summary = first["status"], first["summary"]
                 else:
-                    status, summary = await self.desk.handle_ticket(world, product, payload, str(args.get("virtual_now")))
+                    status, summary = await self._desk_for(product).handle_ticket(world, product, payload, str(args.get("virtual_now")))
                     if payload.get("ticket_id") and status in ("handled", "deferred"):
                         self.store.set(tkey, {"status": status, "summary": summary})
             elif kind == "approval.decided":
-                status, summary = await self.desk.handle_approval(world, payload, product.get("run_id"))
+                status, summary = await self._desk_for(product).handle_approval(world, payload, product.get("run_id"))
+            elif kind.startswith("schedule.") and hasattr(self._desk_for(product), "handle_job"):
+                status, summary = await self._desk_for(product).handle_job(world, product, kind, payload, str(args.get("virtual_now")))
             else:
                 status, summary = "rejected", f"no handler for {kind}"  # TODO: schedule.<name> jobs
         answer = {"request_id": request_id, "status": status, "served_by_version": version, "summary": summary[:300]}
@@ -268,5 +327,5 @@ class FrontDoor:
             product = next((v for v in self.store.find("product:") if v.get("run_id") == run_id), None)
             if product:
                 world = self._world(product["mcp_url"], product["app_token"])
-                await self.desk.handle_approval(world, body, run_id)
+                await self._desk_for(product).handle_approval(world, body, run_id)
         self.store.set(key, {"type": item.get("type"), "received_at": time.time()})

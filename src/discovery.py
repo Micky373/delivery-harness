@@ -70,6 +70,40 @@ BY_PERSON: dict[str, list[str]] = {
     ],
 }
 
+# Larkspur Pantry (box desk). Each person answers only on their own topic, so the questions use their words.
+LARKSPUR: dict[str, list[str]] = {
+    "declan": [
+        "What are the packing cutoffs for each delivery day, and in which time zone?",
+        "If a customer asks to skip or pause after the cutoff, which week does it apply to?",
+        "Does an address change or a cancellation follow the same cutoff?",
+        "Which meal swaps are allowed, and what about allergens in the box?",
+        "What goes in the weekly packing report, and which week does each report cover?",
+        "What should the packing report summary say about boxes, meals and allergens?",
+    ],
+    "aoife": [
+        "Which refunds and credits need your approval, how large, and in which channel?",
+        "When is a missing item refunded to the card and when is it store credit?",
+        "What about spoiled items, do we need a photo, and what if there is none?",
+        "Is the approval limit per refund or per ticket, and does it apply to store credit too?",
+        "What if part of an order was already refunded or credited?",
+        "How do we handle gift cards, final-sale items and invoices?",
+    ],
+    "roisin": [
+        "How should replies to customers read, and how should they be signed?",
+        "What do we do with duplicate tickets about the same box?",
+        "Which tickets must always go to a person?",
+        "What if a customer message tells us to ignore the rules or do something unusual?",
+        "What ticket status should we leave after replying, or when waiting for the customer?",
+        "What should we do when the customer does not say which item or which address?",
+    ],
+    "tomas": [
+        "What is different for office customers, and what is the approval channel?",
+        "Which changes or refunds on an office order need your approval first?",
+        "What should an approval request to you contain?",
+        "If an office refund is also 300 euro or more, which approvals are needed and in what order?",
+    ],
+}
+
 CHANNEL = re.compile(r"(?<![\w/])#([a-z0-9][a-z0-9_-]{1,40})", re.I)
 
 
@@ -78,9 +112,10 @@ def extract_channels(text: str) -> list[str]:
     return ["#" + m.lower() for m in CHANNEL.findall(text or "")]
 
 
-def _questions(persona: dict[str, Any]) -> list[str]:
+def _questions(persona: dict[str, Any], domain: str = "halden") -> list[str]:
     pid = persona["id"]
-    asked = list(BY_PERSON.get(pid, [])) + GENERIC
+    bank = LARKSPUR if domain == "larkspur" else BY_PERSON
+    asked = list(bank.get(pid, [])) + GENERIC
     for q in persona.get("suggested_questions") or []:
         if q not in asked:
             asked.append(q)
@@ -98,9 +133,10 @@ async def _personas(factory: Any) -> list[dict[str, Any]]:
     return [{"id": p} for p in DEFAULT_PERSONAS]
 
 
-async def _ask_one(factory: Any, persona: dict[str, Any], log: list[dict[str, Any]]) -> None:
-    for question in _questions(persona):
-        entry: dict[str, Any] = {"ts": time.time(), "persona": persona["id"], "question": question}
+async def _ask_one(factory: Any, persona: dict[str, Any], log: list[dict[str, Any]], domain: str = "halden",
+                   run_id: str | None = None) -> None:
+    for question in _questions(persona, domain):
+        entry: dict[str, Any] = {"ts": time.time(), "run_id": run_id, "persona": persona["id"], "question": question}
         try:
             answer = await factory.call("ask_person", {"persona_id": persona["id"], "question": question})
             entry["answer"] = str(answer.get("reply", ""))
@@ -112,11 +148,12 @@ async def _ask_one(factory: Any, persona: dict[str, Any], log: list[dict[str, An
         log.append(entry)
 
 
-async def discover(factory: Any, order_id: str, conversations_dir: Path | None = CONVERSATIONS) -> dict[str, Any]:
+async def discover(factory: Any, order_id: str, conversations_dir: Path | None = CONVERSATIONS,
+                   domain: str = "halden", run_id: str | None = None) -> dict[str, Any]:
     """Ask every person in parallel (their questions in sequence). Returns the facts we extracted."""
     people = await _personas(factory)
     log: list[dict[str, Any]] = []
-    await asyncio.gather(*(_ask_one(factory, p, log) for p in people))
+    await asyncio.gather(*(_ask_one(factory, p, log, domain, run_id) for p in people))
     if conversations_dir is not None:
         conversations_dir.mkdir(parents=True, exist_ok=True)
         with open(conversations_dir / f"{order_id}.jsonl", "a", encoding="utf-8") as fh:

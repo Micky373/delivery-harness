@@ -18,6 +18,10 @@ class FakeGitHub:
             self.repos.add(body["name"]); return 201, {}
         if method == "POST" and path.endswith("/issues"):
             self.issues.append(body); return 201, {"number": len(self.issues)}
+        if method == "POST" and path.endswith("/comments"):
+            return 201, {}
+        if method == "PATCH" and "/issues/" in path:
+            return 200, {}
         if "/contents/" in path:
             if method == "GET":
                 return (200, {"sha": "old"}) if path in self.files else (404, {})

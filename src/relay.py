@@ -20,6 +20,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from frontdoor import FrontDoor, UnknownTool
+from pipeline import default_pipeline
 from state import JsonStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,7 +134,7 @@ async def main() -> None:
     url = os.environ.get("SIMHOURS_RELAY_URL", DEFAULT_URL).strip()
     if not key:
         raise SystemExit("Put SIMHOURS_RELAY_KEY in harness/.env first (see .env.example).")
-    door = FrontDoor(JsonStore(ROOT / "state" / "store.json"))
+    door = FrontDoor(JsonStore(ROOT / "state" / "store.json"), pipeline=default_pipeline())
     delay = 1.0
     while True:
         try:
