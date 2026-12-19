@@ -67,6 +67,7 @@ class FrontDoor:
         call_log = logs_dir / "world_calls.jsonl" if logs_dir else None
         self._world_factory = world_factory or (lambda url, token: World(url, token, log_path=call_log))
         self._sha = sha_source
+        self._deliveries = Path(__file__).resolve().parent.parent / "deliveries" if logs_dir else None
         self._conversations = Path(__file__).resolve().parent.parent / "conversations" if logs_dir else None
         self._worlds: dict[str, Any] = {}
         self._inflight: dict[str, asyncio.Task] = {}
@@ -213,6 +214,7 @@ class FrontDoor:
                 self._inflight.pop(key, None)
 
     async def _deliver_once(self, key: str, request_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        started = time.time()
         product_id = str(args.get("product_id"))
         product = self.store.get(f"product:{product_id}")
         version = (product or {}).get("version") or "unreleased"
@@ -239,7 +241,19 @@ class FrontDoor:
                 status, summary = "rejected", f"no handler for {kind}"  # TODO: schedule.<name> jobs
         answer = {"request_id": request_id, "status": status, "served_by_version": version, "summary": summary[:300]}
         self.store.set(key, answer)  # only successful answers are remembered
+        self._record_delivery((product or {}).get("run_id"), kind, answer, started)
         return answer
+
+    def _record_delivery(self, run_id: Any, kind: str, answer: dict[str, Any], started: float) -> None:
+        """deliveries/<run>.jsonl: one line per delivery served (a Final 3 deliverable, built from real runs)."""
+        if not self._deliveries or not run_id:
+            return
+        self._deliveries.mkdir(parents=True, exist_ok=True)
+        row = {"run_id": run_id, "request_id": answer["request_id"], "kind": kind,
+               "version": answer["served_by_version"], "status": answer["status"],
+               "summary": answer["summary"], "received_at": started, "answered_at": time.time()}
+        with open(self._deliveries / f"{run_id}.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
 
     # -- webhooks (approval.decided, refund.settled) ------------------------
 
